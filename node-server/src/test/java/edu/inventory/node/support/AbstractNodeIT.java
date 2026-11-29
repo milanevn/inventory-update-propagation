@@ -1,9 +1,11 @@
 package edu.inventory.node.support;
 
 import edu.inventory.node.InventoryNodeApplication;
+import edu.inventory.node.config.NodeProperties;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -22,7 +24,8 @@ import java.sql.SQLException;
 /**
  * Base class for integration tests (class name must end with {@code IT}; run by maven-failsafe in
  * {@code mvnw verify}). Boots the real node application as S1/PRIMARY against the dedicated TEST
- * PostgreSQL instance (never the S1..S4 dev databases) with a free gRPC port.
+ * PostgreSQL instance (never the S1..S4 dev databases), isolated from a dev cluster running on the
+ * same machine.
  *
  * <ul>
  *   <li>Local: {@code .\scripts\local-pg.ps1 init} creates the TEST instance on localhost:5549.
@@ -30,8 +33,17 @@ import java.sql.SQLException;
  *   <li>CI ({@code CI=true}): a missing database FAILS the build.</li>
  *   <li>The schema is wiped (Flyway clean) and migrated once per Spring test context. Tests that
  *       need an empty table must delete their own rows; do not rely on execution order.</li>
+ *   <li>gRPC port: each Spring test context gets its own free port, so IT classes with different
+ *       configuration (hence different cached contexts alive at the same time) never compete for
+ *       one port. Call the node on {@link #grpcPort()}; never hardcode 9101..9104.</li>
+ *   <li>Peers: {@code cluster.peers.s1..s4} point to {@link #UNREACHABLE_PEER}, where nobody listens,
+ *       so a node under test never sends events to the dev cluster on localhost:9101..9104.</li>
+ *   <li>Time: the node reads time only from the {@code java.time.Clock} bean. Tests of time-based
+ *       behaviour (S3 delay, periodic checks) replace it with {@link MutableClock} via
+ *       {@code @TestBean} and move time forward instead of calling {@code sleep}; see
+ *       {@code NodeIsolationIT}.</li>
  * </ul>
- * Override with TEST_DB_HOST, TEST_DB_PORT, TEST_DB_NAME, TEST_DB_USER, TEST_DB_PASSWORD.
+ * Override the database with TEST_DB_HOST, TEST_DB_PORT, TEST_DB_NAME, TEST_DB_USER, TEST_DB_PASSWORD.
  */
 @SpringBootTest(classes = InventoryNodeApplication.class, webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @Import(AbstractNodeIT.CleanMigrateConfig.class)
@@ -41,7 +53,15 @@ public abstract class AbstractNodeIT {
             + env("TEST_DB_PORT", "5549") + "/" + env("TEST_DB_NAME", "inventory");
     protected static final String DB_USER = env("TEST_DB_USER", "inventory");
     protected static final String DB_PASSWORD = env("TEST_DB_PASSWORD", "local_only_change_me");
-    protected static final int GRPC_PORT = freePort();
+
+    /**
+     * Peer address for every {@code cluster.peers.sN}. Port 1 is outside the ephemeral range, so it can
+     * never be the gRPC port of another test context, and nothing listens on it on dev machines or CI.
+     */
+    protected static final String UNREACHABLE_PEER = "localhost:1";
+
+    @Autowired
+    private NodeProperties nodeProperties;
 
     @BeforeAll
     static void requireTestDatabase() {
@@ -58,15 +78,25 @@ public abstract class AbstractNodeIT {
         }
     }
 
+    /** Invoked once per Spring test context, so every context gets its own gRPC port. */
     @DynamicPropertySource
     static void nodeProperties(DynamicPropertyRegistry registry) {
+        int grpcPort = freePort();
         registry.add("spring.datasource.url", () -> DB_URL);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
         registry.add("spring.flyway.clean-disabled", () -> "false");
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
-        registry.add("node.grpc-port", () -> GRPC_PORT);
+        registry.add("node.grpc-port", () -> grpcPort);
+        for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
+            registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
+        }
+    }
+
+    /** gRPC port of the node in this test's Spring context. */
+    protected int grpcPort() {
+        return nodeProperties.grpcPort();
     }
 
     @TestConfiguration(proxyBeanMethods = false)
