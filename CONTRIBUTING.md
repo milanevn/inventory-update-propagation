@@ -38,7 +38,7 @@ git switch -c feature/replication-apply-events
 - Không push trực tiếp lên `main`; mọi thay đổi đi qua Pull Request.
 - Trước khi mở Pull Request: cập nhật `main` mới nhất vào nhánh của mình (`git pull origin main`) và chạy `mvnw verify`.
 - Pull Request nhỏ, một mục đích, ghi rõ mã công việc và kịch bản nghiệm thu liên quan. Nhánh sống ngắn; việc lớn thì chia thành nhiều Pull Request.
-- Merge khi có ít nhất một approve và CI xanh. Thay đổi giao thức, schema hoặc quyền ghi của primary cần maintainer duyệt.
+- Chỉ maintainer merge Pull Request; thành viên khác review và approve nhưng không merge được (ruleset của `main` chặn). Maintainer chỉ merge khi có ít nhất một approve của người khác và CI xanh, dù GitHub cho maintainer bỏ qua hai điều kiện này. Thay đổi giao thức, schema hoặc quyền ghi của primary cần maintainer duyệt.
 - Merge bằng *Squash and merge*: mỗi Pull Request thành một commit trên `main`, tiêu đề Pull Request là commit message.
 - Khi các kịch bản nghiệm thu của một mốc đều đạt, maintainer gắn tag `v0.<n>.0` trên `main`; tag là mốc có thể quay lại.
 - Commit message và tiêu đề Pull Request theo [Conventional Commits](https://www.conventionalcommits.org/): giữ type và scope theo quy ước tiếng Anh, scope là tên module; phần mô tả sau dấu `:` viết bằng tiếng Việt. Ví dụ: `feat(replication): áp dụng lô sự kiện liên tục`, `fix(inventory): từ chối xuất kho vượt tồn`.
@@ -61,11 +61,18 @@ git switch -c feature/replication-apply-events
 | Unit test | `*Test` | Surefire, trong `mvnw verify` | Không dùng |
 | Integration test | `*IT`, kế thừa `AbstractNodeIT` | Failsafe, trong `mvnw verify` | Instance TEST (`localhost:5549`); CI dùng service `postgres:16` trên cùng cổng |
 
-`AbstractNodeIT` khởi động node thật (S1, PRIMARY, gRPC trên cổng ngẫu nhiên) và chạy Flyway `clean` + `migrate` mỗi Spring context; chi tiết trong Javadoc của lớp này, ví dụ mẫu là `NodeStatusIT`.
+`AbstractNodeIT` khởi động node thật (S1, PRIMARY) và chạy Flyway `clean` + `migrate` mỗi Spring context; chi tiết trong Javadoc của lớp này, ví dụ mẫu là `NodeStatusIT`. Node trong test được cô lập khỏi cụm dev đang chạy trên cùng máy:
+
+- Mỗi Spring context có cổng gRPC riêng, nên các lớp IT có cấu hình khác nhau chạy cùng một lần `verify` không tranh cổng. Gọi node qua `grpcPort()`, không ghi cứng cổng.
+- `cluster.peers.s1..s4` trỏ tới `localhost:1`, nơi không có ai nghe, nên node trong test không gửi sự kiện tới `localhost:9101..9104`.
+- Node lấy thời gian từ bean `java.time.Clock` (package `config`). Test hành vi theo thời gian thay bean này bằng `MutableClock` qua `@TestBean` rồi chỉnh thời gian bằng `advance(...)`; ví dụ trong `NodeIsolationIT`.
+- Tên lớp IT không bắt đầu bằng `Test`: Surefire mặc định chạy cả lớp `Test*` như unit test.
+
+Quy tắc:
 
 - Mỗi test tự chuẩn bị và dọn dữ liệu của mình; không phụ thuộc thứ tự chạy.
 - Integration test không được kết nối tới cơ sở dữ liệu của S1..S4.
-- Chính sách trễ được test bằng đồng hồ mô phỏng, không dùng `sleep`.
+- Code đọc thời gian từ bean `Clock`, không gọi `Instant.now()`. Chính sách trễ được test bằng đồng hồ mô phỏng, không dùng `sleep`.
 - Không mô phỏng split-brain bằng cách chỉ đổi cờ vai trò trong bộ nhớ; dừng node thật bằng `stop-local.ps1`, dừng cơ sở dữ liệu bằng `local-pg.ps1 stop`.
 - Integration test kiểm logic của một node. Muốn node đóng vai replica, cập nhật `node_state.role` trong test (vai trò lấy từ `node_state`) và gọi RPC qua stub gRPC như `NodeStatusIT`.
 - Kịch bản cần nhiều node (lan truyền, mất mạng, promote, primary cũ quay lại, phục hồi) nghiệm thu bằng E2E trên cụm cục bộ: `run-local.ps1`, CLI và script chèn lỗi; ghi lệnh đã chạy và kết quả làm bằng chứng.

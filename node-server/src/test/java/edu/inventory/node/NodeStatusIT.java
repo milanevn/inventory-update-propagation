@@ -104,7 +104,7 @@ class NodeStatusIT extends AbstractNodeIT {
     }
 
     private NodeStatusReply getStatus() throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", GRPC_PORT).usePlaintext().build();
+        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(3, TimeUnit.SECONDS)
