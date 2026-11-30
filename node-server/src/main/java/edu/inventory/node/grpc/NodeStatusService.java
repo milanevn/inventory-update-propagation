@@ -36,14 +36,13 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
             return;
         }
         String role = state.role() == null ? "" : state.role();
-        String status = state.status() == null ? "" : state.status();
         responseObserver.onNext(NodeStatusReply.newBuilder()
                 .setNodeId(properties.id())
                 .setRole(role)
                 .setEpoch(state.epoch())
                 .setLastIssuedSeq(state.lastIssuedSeq())
                 .setLastAppliedSeq(state.lastAppliedSeq())
-                .setStatus(status)
+                .setStatus(state.status())
                 .build());
         responseObserver.onCompleted();
     }

@@ -33,6 +33,8 @@ Lần chạy đầu tiên: xem [Bắt đầu nhanh](../README.md#bắt-đầu-nh
 
 Dữ liệu PostgreSQL nằm ở `%LOCALAPPDATA%\inventory-replication\pg`.
 
+Trong đầu ra của `cluster-status.ps1`, `lag = issued` của primary `− applied` của node: S3 có thể lệch do độ trễ `delaySeconds`, S4 có thể lệch tối đa một lô chưa đủ (`batchSize`), còn `lag=stale` nghĩa là lịch sử của node đã rẽ nhánh so với primary hiện tại (cần xóa ghi đã mất và replay).
+
 ## 3. Cấu hình
 
 | Node | Vai trò mặc định | Cổng gRPC | Cổng PostgreSQL |
