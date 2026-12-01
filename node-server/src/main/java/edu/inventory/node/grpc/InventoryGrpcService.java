@@ -143,9 +143,11 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
             case ProductNotFoundException e -> Status.NOT_FOUND.withDescription(e.getMessage());
             case NotPrimaryException e -> Status.FAILED_PRECONDITION.withDescription(e.getMessage());
             case NodeUnavailableException e -> Status.UNAVAILABLE.withDescription(e.getMessage());
-            // Reads fail getting a connection; writes fail opening or committing the transaction (these two are
-            // not DataAccessExceptions). After a failed commit the outcome is unknown: the client retries with the
-            // same request_id and gets the stored result if the commit did happen.
+            // A lost or unreachable database surfaces as DataAccessResourceFailureException (getting a connection,
+            // a statement, or a commit whose SQLState is translated), CannotCreateTransactionException (opening the
+            // transaction) or TransactionSystemException (a commit failure that is not translated). After a failed
+            // commit the outcome is unknown: the client retries with the same request_id and gets the stored result
+            // if the commit did happen.
             case DataAccessResourceFailureException e -> databaseUnavailable(e);
             case CannotCreateTransactionException e -> databaseUnavailable(e);
             case TransactionSystemException e -> databaseUnavailable(e);

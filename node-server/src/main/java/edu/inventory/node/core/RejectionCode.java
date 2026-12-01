@@ -10,6 +10,6 @@ public enum RejectionCode {
     ALREADY_EXISTS,
     /** STOCK_IN or STOCK_OUT for a product that does not exist. */
     NOT_FOUND,
-    /** STOCK_OUT for more than the current stock. */
+    /** STOCK_OUT for more than the current stock, or STOCK_IN that would take the stock past {@code BIGINT}. */
     FAILED_PRECONDITION
 }
