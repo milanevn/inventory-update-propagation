@@ -4,6 +4,10 @@
 
 Kịch bản nghiệm thu liên quan: T…
 
+## Ngoài phạm vi
+
+<!-- Việc phát hiện trong lúc làm nhưng không thuộc công việc này (ghi mã việc nên nhận, nếu biết). Không làm kèm trong Pull Request này. -->
+
 ## Hợp đồng và schema
 
 - [ ] Không thay đổi `.proto` hoặc schema
