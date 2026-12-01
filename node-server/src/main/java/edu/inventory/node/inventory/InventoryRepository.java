@@ -24,20 +24,6 @@ import java.util.UUID;
 @Repository
 public class InventoryRepository {
 
-    /** Where this node is in the history, read with the data it reports. */
-    public record NodePosition(long epoch, long lastAppliedSeq, String status) {
-    }
-
-    public record StockItem(String productCode, String productName, String unit, long quantity) {
-    }
-
-    public record InventoryRead(NodePosition position, Optional<StockItem> item) {
-    }
-
-    /** @param items ascending {@code product_code} */
-    public record InventoryList(NodePosition position, List<StockItem> items) {
-    }
-
     /**
      * @param sameRequest the stored {@code request_payload} equals the new one (compared as {@code jsonb})
      */

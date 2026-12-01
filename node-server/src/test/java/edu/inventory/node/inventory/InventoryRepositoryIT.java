@@ -1,9 +1,5 @@
 package edu.inventory.node.inventory;
 
-import edu.inventory.node.inventory.InventoryRepository.InventoryList;
-import edu.inventory.node.inventory.InventoryRepository.InventoryRead;
-import edu.inventory.node.inventory.InventoryRepository.NodePosition;
-import edu.inventory.node.inventory.InventoryRepository.StockItem;
 import edu.inventory.node.inventory.InventoryRepository.StoredRequest;
 import edu.inventory.node.support.AbstractNodeIT;
 import org.junit.jupiter.api.AfterEach;

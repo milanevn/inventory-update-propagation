@@ -43,24 +43,24 @@ public sealed interface Command {
      * Checks the request fields as received (empty strings and 0 are protobuf's "not set").
      *
      * @param operation {@code null} when the request carries no known operation
-     * @throws InvalidCommandException if the request is malformed
+     * @throws InvalidRequestException if the request is malformed
      */
     static Command parse(String requestId, EventType operation, String productCode, String productName, String unit,
                          long quantity) {
         UUID id = requestId(requestId);
         if (operation == null || !operation.isBusiness())
-            throw new InvalidCommandException("operation must be CREATE_PRODUCT, STOCK_IN or STOCK_OUT: " + operation);
+            throw new InvalidRequestException("operation must be CREATE_PRODUCT, STOCK_IN or STOCK_OUT: " + operation);
         String code = text(productCode, "product_code", MAX_PRODUCT_CODE);
         String name = productName == null ? "" : productName;
         String unitText = unit == null ? "" : unit;
         if (operation == EventType.CREATE_PRODUCT) {
-            if (quantity != 0) throw new InvalidCommandException("quantity is not used by CREATE_PRODUCT");
+            if (quantity != 0) throw new InvalidRequestException("quantity is not used by CREATE_PRODUCT");
             return new CreateProduct(id, code, text(name, "product_name", MAX_PRODUCT_NAME),
                     text(unitText, "unit", MAX_UNIT));
         }
         if (!name.isEmpty() || !unitText.isEmpty())
-            throw new InvalidCommandException("product_name and unit are only used by CREATE_PRODUCT");
-        if (quantity <= 0) throw new InvalidCommandException("quantity must be > 0: " + quantity);
+            throw new InvalidRequestException("product_name and unit are only used by CREATE_PRODUCT");
+        if (quantity <= 0) throw new InvalidRequestException("quantity must be > 0: " + quantity);
         return operation == EventType.STOCK_IN ? new StockIn(id, code, quantity) : new StockOut(id, code, quantity);
     }
 
@@ -68,15 +68,15 @@ public sealed interface Command {
         try {
             return UUID.fromString(value == null ? "" : value);
         } catch (IllegalArgumentException e) {
-            throw new InvalidCommandException("request_id must be a UUID: " + value);
+            throw new InvalidRequestException("request_id must be a UUID: " + value);
         }
     }
 
     /** Required text, at most {@code max} code points (PostgreSQL VARCHAR counts characters, not UTF-16 units). */
     private static String text(String value, String field, int max) {
-        if (value == null || value.isBlank()) throw new InvalidCommandException(field + " is required");
+        if (value == null || value.isBlank()) throw new InvalidRequestException(field + " is required");
         if (value.codePointCount(0, value.length()) > max)
-            throw new InvalidCommandException(field + " must be at most " + max + " characters");
+            throw new InvalidRequestException(field + " must be at most " + max + " characters");
         return value;
     }
 }

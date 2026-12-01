@@ -62,7 +62,7 @@ class CommandTest {
     @ParameterizedTest(name = "{0}") @MethodSource("invalidRequests")
     void malformedRequestsAreInvalidArgument(String reason, String requestId, EventType operation, String productCode,
                                              String productName, String unit, long quantity) {
-        assertThrows(InvalidCommandException.class,
+        assertThrows(InvalidRequestException.class,
                 () -> Command.parse(requestId, operation, productCode, productName, unit, quantity), reason);
     }
 }
