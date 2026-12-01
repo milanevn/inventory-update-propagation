@@ -72,11 +72,7 @@ public sealed interface Command {
         }
     }
 
-    /** Required text, at most {@code max} code points (PostgreSQL VARCHAR counts characters, not UTF-16 units). */
     private static String text(String value, String field, int max) {
-        if (value == null || value.isBlank()) throw new InvalidRequestException(field + " is required");
-        if (value.codePointCount(0, value.length()) > max)
-            throw new InvalidRequestException(field + " must be at most " + max + " characters");
-        return value;
+        return RequestText.required(value, field, max);
     }
 }

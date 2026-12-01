@@ -19,12 +19,12 @@ public class InventoryQueryService {
 
     /**
      * @return the stock of the product; {@link InventoryRead#item()} is always present
-     * @throws InvalidRequestException if the product code is empty
+     * @throws InvalidRequestException if the product code is malformed (empty, too long, contains U+0000)
      * @throws NodeUnavailableException if the node is not {@code READY}
      * @throws ProductNotFoundException if the product does not exist on this node
      */
     public InventoryRead getInventory(String productCode) {
-        if (productCode == null || productCode.isBlank()) throw new InvalidRequestException("product_code is required");
+        RequestText.required(productCode, "product_code", Command.MAX_PRODUCT_CODE);
         InventoryRead read = repository.findInventory(productCode);
         NodeUnavailableException.requireReady(read.position().status());
         if (read.item().isEmpty()) throw new ProductNotFoundException(productCode);

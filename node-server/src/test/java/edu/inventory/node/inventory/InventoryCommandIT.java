@@ -127,6 +127,24 @@ class InventoryCommandIT extends AbstractNodeIT {
         assertEquals(List.of(1L), signals.seqs);
     }
 
+    /** Stock is BIGINT: a stock-in that would overflow it is rejected like other data checks, not an INTERNAL error. */
+    @Test void stockInBeyondTheMaximumStockIsRejected() {
+        execute(create("P-01"));
+        execute(stockIn("P-01", 5));
+        Command overflow = stockIn("P-01", Long.MAX_VALUE);
+
+        CommandResult rejected = execute(overflow);
+
+        assertRejected(RejectionCode.FAILED_PRECONDITION, rejected);
+        assertEquals(rejected, execute(overflow));
+        assertEquals(5L, stock("P-01"));
+        assertEquals(2L, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
+
+        Committed upToTheMaximum = committed(execute(stockIn("P-01", Long.MAX_VALUE - 5)));
+        assertEquals(3, upToTheMaximum.seq());
+        assertEquals(Long.MAX_VALUE, stock("P-01"));
+    }
+
     @Test void replicaOrUnavailableNodeWritesNothing() {
         jdbc.update("UPDATE node_state SET role = 'REPLICA' WHERE singleton = TRUE");
         assertThrows(NotPrimaryException.class, () -> execute(create("P-01")));

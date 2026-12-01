@@ -123,7 +123,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 1. Kiểm tra định dạng request trước khi khóa (mục 5, "Lệnh ghi"). Request sai định dạng trả `INVALID_ARGUMENT` và không được lưu vào `processed_requests`.
 2. Khóa `node_state` (`SELECT ... FOR UPDATE`) để tuần tự hóa thứ tự ghi. Trên dòng vừa khóa, từ chối nếu node không phải primary (`FAILED_PRECONDITION`) hoặc đang `QUARANTINED`, `RESTORING` (`UNAVAILABLE`). Kiểm tra sau khi khóa nên một lần promote hay tự hạ vai trò chạy đồng thời không lọt qua được; lệnh bị từ chối ở bước này không được lưu.
 3. Kiểm tra `request_id` trong cùng khóa: đã xử lý với cùng nội dung thì trả lại kết quả cũ; khác nội dung thì `INVALID_ARGUMENT`.
-4. Kiểm tra lệnh với dữ liệu hiện có, trong cùng khóa (sản phẩm đã có, chưa có, đủ tồn kho). Lệnh bị từ chối chỉ lưu kết quả vào `processed_requests` rồi commit: không cấp `seq`, không tạo sự kiện.
+4. Kiểm tra lệnh với dữ liệu hiện có, trong cùng khóa (sản phẩm đã có, chưa có, đủ tồn kho, nhập kho không làm tồn vượt giới hạn `BIGINT`). Lệnh bị từ chối chỉ lưu kết quả vào `processed_requests` rồi commit: không cấp `seq`, không tạo sự kiện.
 5. Cấp `seq = last_issued_seq + 1` trong cùng khóa, nên rollback không tạo khoảng trống; `last_issued_seq` và `last_applied_seq` cùng tăng.
 6. Áp dụng sự kiện bằng `EventApplier` (mục 3): dữ liệu nghiệp vụ (xuất kho vẫn dùng `UPDATE` có điều kiện `quantity >= số lượng xuất` làm lớp chặn cuối), `operation_log` (kèm `committed_at`), `processed_requests`; commit. Không ghi gì riêng cho từng đích. Trong transaction, phát tín hiệu `EventsCommitted` (package `core`, kèm `seq` vừa cấp); worker gửi nhận tín hiệu này sau khi commit (`@TransactionalEventListener(phase = AFTER_COMMIT)`), nên transaction bị rollback không đánh thức worker.
 
@@ -198,7 +198,7 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | `INVALID_ARGUMENT` | Request sai định dạng (lệnh ghi: xem "Lệnh ghi" bên dưới); giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác |
 | `NOT_FOUND` | Nhập, xuất hoặc truy vấn sản phẩm chưa có |
 | `ALREADY_EXISTS` | Tạo sản phẩm đã có |
-| `FAILED_PRECONDITION` | Không đủ tồn kho; node không phải primary; điều kiện promote không thỏa |
+| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; điều kiện promote không thỏa |
 | `UNAUTHENTICATED` | Thiếu hoặc sai token |
 | `UNAVAILABLE` | Không kết nối được peer; cơ sở dữ liệu của node không khả dụng (chờ tối đa `DB_CONNECTION_TIMEOUT_MS`, mặc định 2000 ms); node đang `QUARANTINED` hoặc `RESTORING` (trừ `GetStatus`) |
 | `DEADLINE_EXCEEDED` | Hết thời gian chờ |
@@ -213,8 +213,8 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 
 **Lệnh ghi (`ExecuteCommand`):**
 
-- Request sai định dạng trả `INVALID_ARGUMENT`, được kiểm trước khi khóa và không được lưu: `request_id` không phải UUID; `operation` không phải `CREATE_PRODUCT`, `STOCK_IN`, `STOCK_OUT`; `product_code` (và với tạo sản phẩm là `product_name`, `unit`) rỗng hoặc chỉ có khoảng trắng; nhập, xuất có `quantity ≤ 0`; có trường không thuộc thao tác (ví dụ `product_name` khi nhập kho, `quantity` khi tạo sản phẩm); `product_code` dài quá 64, `product_name` quá 200, `unit` quá 32 ký tự (đếm theo code point như `VARCHAR` của PostgreSQL).
-- Lệnh thành công trả `CommandReply` với `committed = true`. Lệnh bị từ chối khi kiểm tra với dữ liệu (`ALREADY_EXISTS`, `NOT_FOUND`, `FAILED_PRECONDITION` khi không đủ tồn kho) trả lỗi gRPC với mã đó, sau khi kết quả đã được commit vào `processed_requests`. `CommandReply` không dùng `committed = false`.
+- Request sai định dạng trả `INVALID_ARGUMENT`, được kiểm trước khi khóa và không được lưu: `request_id` không phải UUID; `operation` không phải `CREATE_PRODUCT`, `STOCK_IN`, `STOCK_OUT`; `product_code` (và với tạo sản phẩm là `product_name`, `unit`) rỗng hoặc chỉ có khoảng trắng; nhập, xuất có `quantity ≤ 0`; có trường không thuộc thao tác (ví dụ `product_name` khi nhập kho, `quantity` khi tạo sản phẩm); `product_code` dài quá 64, `product_name` quá 200, `unit` quá 32 ký tự (đếm theo code point như `VARCHAR` của PostgreSQL); chuỗi chứa ký tự U+0000 (PostgreSQL không lưu được). `GetInventory` kiểm `product_code` theo cùng quy tắc.
+- Lệnh thành công trả `CommandReply` với `committed = true`. Lệnh bị từ chối khi kiểm tra với dữ liệu (`ALREADY_EXISTS`, `NOT_FOUND`, `FAILED_PRECONDITION` khi không đủ tồn kho hoặc nhập kho làm tồn vượt giới hạn) trả lỗi gRPC với mã đó, sau khi kết quả đã được commit vào `processed_requests`. `CommandReply` không dùng `committed = false`.
 
 **Idempotency phía client:** mỗi lệnh kèm `request_id`; gửi lại cùng `request_id` nhận lại kết quả đã lưu, kể cả lệnh bị từ chối khi kiểm tra với dữ liệu. Request sai định dạng và lệnh gửi tới node không phải primary không được lưu, nên gửi lại sẽ được xét lại từ đầu.
 

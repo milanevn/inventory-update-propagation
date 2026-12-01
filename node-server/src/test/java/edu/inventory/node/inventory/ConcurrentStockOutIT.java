@@ -1,5 +1,6 @@
 package edu.inventory.node.inventory;
 
+import edu.inventory.contracts.v1.CommandReply;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
 import edu.inventory.contracts.v1.OperationType;
@@ -78,6 +79,36 @@ class ConcurrentStockOutIT extends AbstractNodeIT {
         assertEquals(events, jdbc.queryForObject("SELECT max(seq) FROM operation_log", Long.class), "seq has a gap");
         assertEquals(events, jdbc.queryForObject("SELECT last_issued_seq FROM node_state", Long.class));
         assertEquals(2L + CLIENTS, jdbc.queryForObject("SELECT count(*) FROM processed_requests", Long.class));
+    }
+
+    /**
+     * A client retrying before its first attempt answered: the same request arrives several times at once.
+     * The lock serialises them, so exactly one event is written and every attempt gets the same reply.
+     */
+    @RepeatedTest(3)
+    void sameRequestSentConcurrentlyCommitsOnce() throws Exception {
+        CommandRequest create = request(OperationType.CREATE_PRODUCT, "P-01", 0).setProductName("Laptop").setUnit("pcs").build();
+
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        List<CommandReply> replies = new ArrayList<>();
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<CommandReply>> futures = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return stub.withDeadlineAfter(5, TimeUnit.SECONDS).executeCommand(create);
+                }));
+            }
+            start.countDown();
+            for (Future<CommandReply> future : futures) replies.add(future.get(30, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, replies.stream().distinct().count(), replies::toString);
+        assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
+        assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM processed_requests", Long.class));
     }
 
     /** Runs {@code count} calls released at the same moment; returns OK or the gRPC status code of each. */

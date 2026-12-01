@@ -56,7 +56,10 @@ class CommandTest {
                 Arguments.of("quantity on CREATE_PRODUCT", ID, EventType.CREATE_PRODUCT, "P-01", "Laptop", "pcs", 5L),
                 Arguments.of("product_code 65", ID, EventType.STOCK_IN, "P".repeat(65), "", "", 1L),
                 Arguments.of("product_name 201", ID, EventType.CREATE_PRODUCT, "P-01", "n".repeat(201), "pcs", 0L),
-                Arguments.of("unit 33", ID, EventType.CREATE_PRODUCT, "P-01", "Laptop", "u".repeat(33), 0L));
+                Arguments.of("unit 33", ID, EventType.CREATE_PRODUCT, "P-01", "Laptop", "u".repeat(33), 0L),
+                Arguments.of("product_code with NUL", ID, EventType.STOCK_IN, "P\u0000", "", "", 1L),
+                Arguments.of("product_name with NUL", ID, EventType.CREATE_PRODUCT, "P-01", "Lap\u0000top", "pcs", 0L),
+                Arguments.of("unit with NUL", ID, EventType.CREATE_PRODUCT, "P-01", "Laptop", "p\u0000cs", 0L));
     }
 
     @ParameterizedTest(name = "{0}") @MethodSource("invalidRequests")

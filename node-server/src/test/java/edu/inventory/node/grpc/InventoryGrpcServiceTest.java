@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -23,11 +24,15 @@ class InventoryGrpcServiceTest {
         assertEquals(Status.Code.INTERNAL, code(new IllegalStateException("bug")));
     }
 
-    /** The node's own database is down: reads fail getting a connection, writes fail opening the transaction. */
+    /**
+     * The node's own database is down: reads fail getting a connection, writes fail opening or committing the
+     * transaction. A failed commit leaves the outcome unknown; the client retries with the same request_id.
+     */
     @Test void databaseUnavailableIsUnavailable() {
         assertEquals(Status.Code.UNAVAILABLE, code(new CannotGetJdbcConnectionException("down")));
         assertEquals(Status.Code.UNAVAILABLE, code(new DataAccessResourceFailureException("down")));
         assertEquals(Status.Code.UNAVAILABLE, code(new CannotCreateTransactionException("down")));
+        assertEquals(Status.Code.UNAVAILABLE, code(new TransactionSystemException("commit failed")));
     }
 
     private static Status.Code code(RuntimeException error) {

@@ -59,6 +59,7 @@ class InventoryQueryIT extends AbstractNodeIT {
     @Test void missingProductIsNotFoundAndEmptyCodeIsInvalid() {
         assertCode(Status.Code.NOT_FOUND, () -> call().getInventory(query("P-404")));
         assertCode(Status.Code.INVALID_ARGUMENT, () -> call().getInventory(query("")));
+        assertCode(Status.Code.INVALID_ARGUMENT, () -> call().getInventory(query("P\u0000")));
     }
 
     @Test void listIsOrderedByProductCodeWithTheNodePosition() {

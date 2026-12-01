@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 
 import java.util.function.Supplier;
 
@@ -142,9 +143,12 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
             case ProductNotFoundException e -> Status.NOT_FOUND.withDescription(e.getMessage());
             case NotPrimaryException e -> Status.FAILED_PRECONDITION.withDescription(e.getMessage());
             case NodeUnavailableException e -> Status.UNAVAILABLE.withDescription(e.getMessage());
-            // Reads fail getting a connection; writes fail opening the transaction (not a DataAccessException).
+            // Reads fail getting a connection; writes fail opening or committing the transaction (these two are
+            // not DataAccessExceptions). After a failed commit the outcome is unknown: the client retries with the
+            // same request_id and gets the stored result if the commit did happen.
             case DataAccessResourceFailureException e -> databaseUnavailable(e);
             case CannotCreateTransactionException e -> databaseUnavailable(e);
+            case TransactionSystemException e -> databaseUnavailable(e);
             default -> {
                 log.error("unexpected error", error);
                 yield Status.INTERNAL.withDescription("internal error");

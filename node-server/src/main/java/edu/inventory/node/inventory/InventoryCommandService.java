@@ -100,9 +100,15 @@ public class InventoryCommandService {
             case Command.CreateProduct c -> quantity.isPresent()
                     ? reject(RejectionCode.ALREADY_EXISTS, "Product already exists: " + c.productCode())
                     : Optional.empty();
-            case Command.StockIn c -> quantity.isEmpty()
-                    ? reject(RejectionCode.NOT_FOUND, "Product not found: " + c.productCode())
-                    : Optional.empty();
+            case Command.StockIn c -> {
+                if (quantity.isEmpty()) yield reject(RejectionCode.NOT_FOUND, "Product not found: " + c.productCode());
+                // inventory.quantity is BIGINT; checking here keeps the event applicable (design section 4, step 4).
+                if (Long.MAX_VALUE - quantity.getAsLong() < c.quantity())
+                    yield reject(RejectionCode.FAILED_PRECONDITION, "Stock of " + c.productCode()
+                            + " would exceed the maximum " + Long.MAX_VALUE + ": have " + quantity.getAsLong()
+                            + ", requested " + c.quantity());
+                yield Optional.empty();
+            }
             case Command.StockOut c -> {
                 if (quantity.isEmpty()) yield reject(RejectionCode.NOT_FOUND, "Product not found: " + c.productCode());
                 if (quantity.getAsLong() < c.quantity())
