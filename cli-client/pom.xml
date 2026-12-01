@@ -4,6 +4,7 @@
   <dependencies>
     <dependency><groupId>edu.inventory</groupId><artifactId>contracts</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>io.grpc</groupId><artifactId>grpc-netty-shaded</artifactId></dependency>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
     <!-- Stable jar name for scripts and docs: java -jar cli-client/target/cli-client.jar localhost:9101 -->

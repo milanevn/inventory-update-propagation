@@ -35,9 +35,10 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
             responseObserver.onError(Status.UNAVAILABLE.withDescription("node database is unavailable").asRuntimeException());
             return;
         }
+        String role = state.role() == null ? "" : state.role();
         responseObserver.onNext(NodeStatusReply.newBuilder()
                 .setNodeId(properties.id())
-                .setRole(state.role())
+                .setRole(role)
                 .setEpoch(state.epoch())
                 .setLastIssuedSeq(state.lastIssuedSeq())
                 .setLastAppliedSeq(state.lastAppliedSeq())

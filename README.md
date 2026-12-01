@@ -47,8 +47,8 @@ cd inventory-update-propagation
 Kết quả mong đợi:
 
 ```text
-localhost:9101 -> node=S1 role=PRIMARY epoch=1 issued=0 applied=0 status=READY
-localhost:9102 -> node=S2 role=REPLICA epoch=1 issued=0 applied=0 status=READY
+localhost:9101 -> node=S1 role=PRIMARY epoch=1 issued=0 applied=0 lag=0 status=READY
+localhost:9102 -> node=S2 role=REPLICA epoch=1 issued=0 applied=0 lag=0 status=READY
 ...
 ```
 
