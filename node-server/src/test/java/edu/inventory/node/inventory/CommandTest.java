@@ -42,6 +42,8 @@ class CommandTest {
         return Stream.of(
                 Arguments.of("request_id not a UUID", "abc", EventType.STOCK_IN, "P-01", "", "", 1L),
                 Arguments.of("request_id empty", "", EventType.STOCK_IN, "P-01", "", "", 1L),
+                Arguments.of("request_id short form", "1-1-1-1-1", EventType.STOCK_IN, "P-01", "", "", 1L),
+                Arguments.of("request_id without dashes", ID.replace("-", ""), EventType.STOCK_IN, "P-01", "", "", 1L),
                 Arguments.of("operation missing", ID, null, "P-01", "", "", 1L),
                 Arguments.of("system event POLICY_CHANGE", ID, EventType.POLICY_CHANGE, "P-01", "", "", 1L),
                 Arguments.of("system event EPOCH_START", ID, EventType.EPOCH_START, "P-01", "", "", 1L),

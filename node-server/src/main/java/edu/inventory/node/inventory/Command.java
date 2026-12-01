@@ -65,12 +65,7 @@ public sealed interface Command {
     }
 
     private static UUID requestId(String value) {
-        try {
-            return UUID.fromString(value == null ? "" : value);
-        } catch (IllegalArgumentException e) {
-            // The value is not echoed: request_id has no length limit and the message travels in a gRPC header.
-            throw new InvalidRequestException("request_id must be a UUID");
-        }
+        return RequestText.uuid(value, "request_id");
     }
 
     private static String text(String value, String field, int max) {

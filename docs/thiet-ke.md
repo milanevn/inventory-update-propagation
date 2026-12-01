@@ -121,7 +121,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 ### Ghi tại primary
 
 1. Kiểm tra định dạng request trước khi khóa (mục 5, "Lệnh ghi"). Request sai định dạng trả `INVALID_ARGUMENT` và không được lưu vào `processed_requests`.
-2. Khóa `node_state` (`SELECT ... FOR UPDATE`) để tuần tự hóa thứ tự ghi. Trên dòng vừa khóa, từ chối nếu node không phải primary (`FAILED_PRECONDITION`) hoặc đang `QUARANTINED`, `RESTORING` (`UNAVAILABLE`). Kiểm tra sau khi khóa nên một lần promote hay tự hạ vai trò chạy đồng thời không lọt qua được; lệnh bị từ chối ở bước này không được lưu.
+2. Khóa `node_state` (`SELECT ... FOR UPDATE`) để tuần tự hóa thứ tự ghi. Trên dòng vừa khóa, từ chối nếu node đang `QUARANTINED`, `RESTORING` (`UNAVAILABLE`, kiểm trước, vì trạng thái này áp dụng cho mọi RPC trừ `GetStatus` bất kể vai trò), rồi nếu node không phải primary (`FAILED_PRECONDITION`). Kiểm tra sau khi khóa nên một lần promote hay tự hạ vai trò chạy đồng thời không lọt qua được; lệnh bị từ chối ở bước này không được lưu.
 3. Kiểm tra `request_id` trong cùng khóa: đã xử lý với cùng nội dung thì trả lại kết quả cũ; khác nội dung thì `INVALID_ARGUMENT`.
 4. Kiểm tra lệnh với dữ liệu hiện có, trong cùng khóa (sản phẩm đã có, chưa có, đủ tồn kho, nhập kho không làm tồn vượt giới hạn `BIGINT`). Lệnh bị từ chối chỉ lưu kết quả vào `processed_requests` rồi commit: không cấp `seq`, không tạo sự kiện.
 5. Cấp `seq = last_issued_seq + 1` trong cùng khóa, nên rollback không tạo khoảng trống; `last_issued_seq` và `last_applied_seq` cùng tăng.
@@ -213,10 +213,10 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 
 **Lệnh ghi (`ExecuteCommand`):**
 
-- Request sai định dạng trả `INVALID_ARGUMENT`, được kiểm trước khi khóa và không được lưu: `request_id` không phải UUID; `operation` không phải `CREATE_PRODUCT`, `STOCK_IN`, `STOCK_OUT`; `product_code` (và với tạo sản phẩm là `product_name`, `unit`) rỗng hoặc chỉ có khoảng trắng; nhập, xuất có `quantity ≤ 0`; có trường không thuộc thao tác (ví dụ `product_name` khi nhập kho, `quantity` khi tạo sản phẩm); `product_code` dài quá 64, `product_name` quá 200, `unit` quá 32 ký tự (đếm theo code point như `VARCHAR` của PostgreSQL); chuỗi chứa ký tự U+0000 (PostgreSQL không lưu được). `GetInventory` kiểm `product_code` theo cùng quy tắc.
+- Request sai định dạng trả `INVALID_ARGUMENT`, được kiểm trước khi khóa và không được lưu: `request_id` không phải UUID dạng chuẩn 8-4-4-4-12 hex; `operation` không phải `CREATE_PRODUCT`, `STOCK_IN`, `STOCK_OUT`; `product_code` (và với tạo sản phẩm là `product_name`, `unit`) rỗng hoặc chỉ có khoảng trắng; nhập, xuất có `quantity ≤ 0`; có trường không thuộc thao tác (ví dụ `product_name` khi nhập kho, `quantity` khi tạo sản phẩm); `product_code` dài quá 64, `product_name` quá 200, `unit` quá 32 ký tự (đếm theo code point như `VARCHAR` của PostgreSQL); chuỗi chứa ký tự U+0000 (PostgreSQL không lưu được). `GetInventory` kiểm `product_code` theo cùng quy tắc.
 - Lệnh thành công trả `CommandReply` với `committed = true`. Lệnh bị từ chối khi kiểm tra với dữ liệu (`ALREADY_EXISTS`, `NOT_FOUND`, `FAILED_PRECONDITION` khi không đủ tồn kho hoặc nhập kho làm tồn vượt giới hạn) trả lỗi gRPC với mã đó, sau khi kết quả đã được commit vào `processed_requests`. `CommandReply` không dùng `committed = false`.
 
-**Idempotency phía client:** mỗi lệnh kèm `request_id`; gửi lại cùng `request_id` nhận lại kết quả đã lưu, kể cả lệnh bị từ chối khi kiểm tra với dữ liệu. Request sai định dạng và lệnh gửi tới node không phải primary không được lưu, nên gửi lại sẽ được xét lại từ đầu.
+**Idempotency phía client:** mỗi lệnh kèm `request_id`; gửi lại cùng `request_id` nhận lại kết quả đã lưu, kể cả lệnh bị từ chối khi kiểm tra với dữ liệu. Request sai định dạng và lệnh gửi tới node không phải primary không được lưu, nên gửi lại sẽ được xét lại từ đầu. Kết quả từ chối không có sự kiện nên chỉ nằm ở primary đã xử lý: sau promote, gửi lại lệnh đó tới primary mới được xét lại với dữ liệu lúc đó và có thể thành công (mục 8); lệnh đã thành công thì vẫn được nhận ra nhờ `processed_requests` đi cùng sự kiện (T23).
 
 **Deadline:** `GetStatus` 3 giây; mọi RPC còn lại (`ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`) 5 giây.
 

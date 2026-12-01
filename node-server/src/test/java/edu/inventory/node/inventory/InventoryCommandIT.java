@@ -152,6 +152,10 @@ class InventoryCommandIT extends AbstractNodeIT {
         jdbc.update("UPDATE node_state SET role = 'PRIMARY', status = 'QUARANTINED' WHERE singleton = TRUE");
         assertThrows(NodeUnavailableException.class, () -> execute(create("P-01")));
 
+        // Status is checked before role: a RESTORING replica is unavailable, not just "not the primary" (section 5).
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', status = 'RESTORING' WHERE singleton = TRUE");
+        assertThrows(NodeUnavailableException.class, () -> execute(create("P-01")));
+
         assertNothingWritten();
     }
 

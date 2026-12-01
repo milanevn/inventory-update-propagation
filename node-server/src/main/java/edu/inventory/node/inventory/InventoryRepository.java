@@ -11,24 +11,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.UUID;
 
 /**
- * JDBC access of the inventory package. Business rows are written only by {@code EventApplier}; this class
- * reads them, and stores the result of commands rejected after checking the data.
+ * JDBC access of the inventory package to its business tables. They are written only by {@code EventApplier};
+ * this class reads them. Request deduplication is {@code core.ProcessedRequestRepository}.
  *
- * <p>Reads join {@code node_state} in the same statement, so the stock and the reported position
- * ({@code epoch}, {@code last_applied_seq}) come from one snapshot (FR-07). Write-path methods join the
- * caller's transaction ({@link Propagation#MANDATORY}), which holds the {@code node_state} lock.
+ * <p>Reads join {@code node_state} (read-only) in the same statement, so the stock and the reported position
+ * ({@code epoch}, {@code last_applied_seq}) come from one snapshot (FR-07); two statements under READ COMMITTED
+ * could report a position that does not match the stock. Write-path methods join the caller's transaction
+ * ({@link Propagation#MANDATORY}), which holds the {@code node_state} lock.
  */
 @Repository
 public class InventoryRepository {
-
-    /**
-     * @param sameRequest the stored {@code request_payload} equals the new one (compared as {@code jsonb})
-     */
-    public record StoredRequest(boolean sameRequest, String responsePayload) {
-    }
 
     private static final String COLUMNS = """
             SELECT ns.epoch, ns.last_applied_seq, ns.status, p.product_code, p.product_name, p.unit, i.quantity
@@ -71,24 +65,6 @@ public class InventoryRepository {
         List<Long> quantity = jdbc.queryForList("SELECT quantity FROM inventory WHERE product_code = ?", Long.class,
                 productCode);
         return quantity.isEmpty() ? OptionalLong.empty() : OptionalLong.of(quantity.get(0));
-    }
-
-    /** The stored result of an earlier request with this id, if any (docs/thiet-ke.md section 4, step 3). */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<StoredRequest> findProcessedRequest(UUID requestId, String requestPayload) {
-        return jdbc.query("""
-                        SELECT request_payload = CAST(? AS jsonb) AS same_request, response_payload::text AS response
-                          FROM processed_requests WHERE request_id = ?""",
-                (rs, rowNum) -> new StoredRequest(rs.getBoolean("same_request"), rs.getString("response")),
-                requestPayload, requestId).stream().findFirst();
-    }
-
-    /** Stores the result of a command rejected after checking the data; no event, so {@code event_id} is NULL. */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void insertRejected(UUID requestId, String requestPayload, String responsePayload) {
-        jdbc.update("""
-                INSERT INTO processed_requests (request_id, event_id, request_payload, response_payload)
-                VALUES (?, NULL, CAST(? AS jsonb), CAST(? AS jsonb))""", requestId, requestPayload, responsePayload);
     }
 
     private record Row(NodePosition position, StockItem item) {

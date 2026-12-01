@@ -117,6 +117,9 @@ class ExecuteCommandIT extends AbstractNodeIT {
         jdbc.update("UPDATE node_state SET role = 'PRIMARY', status = 'RESTORING' WHERE singleton = TRUE");
         assertCode(Status.Code.UNAVAILABLE, create("P-01"));
 
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', status = 'QUARANTINED' WHERE singleton = TRUE");
+        assertCode(Status.Code.UNAVAILABLE, create("P-01"));
+
         assertNothingWritten();
     }
 

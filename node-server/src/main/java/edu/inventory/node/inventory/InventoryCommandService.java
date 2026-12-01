@@ -13,7 +13,8 @@ import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
 import edu.inventory.node.core.NotPrimaryException;
 import edu.inventory.node.core.RejectionCode;
-import edu.inventory.node.inventory.InventoryRepository.StoredRequest;
+import edu.inventory.node.core.ProcessedRequestRepository;
+import edu.inventory.node.core.ProcessedRequestRepository.StoredRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -29,7 +30,7 @@ import java.util.UUID;
  * Write path on the primary, in one transaction (docs/thiet-ke.md, section 4 "Ghi tại primary"). Step 1, the
  * format check, is {@link Command#parse}; this service runs steps 2–6:
  * <ol start="2">
- *   <li>lock {@code node_state}; reject unless this node is the primary and {@code READY};</li>
+ *   <li>lock {@code node_state}; reject unless it is {@code READY} (checked first), then unless it is the primary;</li>
  *   <li>answer a retried {@code request_id} from {@code processed_requests};</li>
  *   <li>check the command against the data; a rejected command only stores its result and commits;</li>
  *   <li>issue the next {@code seq} under the same lock;</li>
@@ -44,15 +45,18 @@ public class InventoryCommandService {
     private static final Logger log = LoggerFactory.getLogger(InventoryCommandService.class);
 
     private final NodeStateRepository nodeState;
+    private final ProcessedRequestRepository processedRequests;
     private final InventoryRepository repository;
     private final EventApplier applier;
     private final EventCodec codec;
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
 
-    public InventoryCommandService(NodeStateRepository nodeState, InventoryRepository repository, EventApplier applier,
-                                   EventCodec codec, Clock clock, ApplicationEventPublisher publisher) {
+    public InventoryCommandService(NodeStateRepository nodeState, ProcessedRequestRepository processedRequests,
+                                   InventoryRepository repository, EventApplier applier, EventCodec codec, Clock clock,
+                                   ApplicationEventPublisher publisher) {
         this.nodeState = nodeState;
+        this.processedRequests = processedRequests;
         this.repository = repository;
         this.applier = applier;
         this.codec = codec;
@@ -63,11 +67,13 @@ public class InventoryCommandService {
     @Transactional
     public CommandResult execute(Command command) {
         NodeState state = nodeState.lockForWrite();
-        if (!"PRIMARY".equals(state.role())) throw new NotPrimaryException("node is not the primary: " + state.role());
+        // Status before role: a QUARANTINED or RESTORING node answers UNAVAILABLE to every RPC but GetStatus,
+        // whatever its role (design section 5).
         NodeUnavailableException.requireReady(state.status());
+        if (!"PRIMARY".equals(state.role())) throw new NotPrimaryException("node is not the primary: " + state.role());
 
         String requestPayload = requestPayload(command);
-        Optional<StoredRequest> stored = repository.findProcessedRequest(command.requestId(), requestPayload);
+        Optional<StoredRequest> stored = processedRequests.find(command.requestId(), requestPayload);
         if (stored.isPresent()) {
             if (!stored.get().sameRequest())
                 throw new InvalidRequestException("request_id " + command.requestId() + " was used for a different request");
@@ -77,7 +83,7 @@ public class InventoryCommandService {
 
         Optional<CommandResult.Rejected> rejected = check(command);
         if (rejected.isPresent()) {
-            repository.insertRejected(command.requestId(), requestPayload,
+            processedRequests.insertRejected(command.requestId(), requestPayload,
                     codec.rejectedResponsePayload(rejected.get().code(), rejected.get().message()));
             log.info("rejected request_id={} {}: {}", command.requestId(), rejected.get().code(), rejected.get().message());
             return rejected.get();
