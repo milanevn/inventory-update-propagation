@@ -7,6 +7,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.StatusRuntimeException;
 
+import java.io.PrintStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -19,39 +20,39 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Run: java -jar cli-client/target/cli-client.jar localhost:9101 [localhost:9102 ...]
+ * The {@code status} command: {@code GetStatus} of each target, with the lag behind the current primary.
  * Exit code 0 only if every target answered.
  */
-public final class NodeStatusCli {
+final class NodeStatusCli {
     private NodeStatusCli() { }
 
-    public static void main(String[] args) throws Exception {
-        String[] targets = args.length > 0 ? args : new String[] {"localhost:9101"};
+    static int run(List<String> targets, PrintStream out) throws InterruptedException {
         List<TargetStatus> statuses = fetchAll(targets);
-        int failures = 0;
         Optional<NodeStatusReply> primary = selectPrimary(statuses);
         for (TargetStatus status : statuses) {
-            if (!status.isSuccess()) {
-                failures++;
-            }
-            System.out.println(formatLine(status, primary));
+            out.println(formatLine(status, primary));
         }
-        System.exit(failures == 0 ? 0 : 1);
+        if (ClusterView.choosePrimary(statuses) instanceof ClusterView.PrimaryChoice.Ambiguous a) {
+            out.println("WARNING: several nodes are PRIMARY in epoch " + a.epoch() + ": "
+                    + ClusterView.describe(a.primaries()) + "; writes are refused until one steps down");
+        }
+        return statuses.stream().allMatch(TargetStatus::isSuccess) ? 0 : 1;
     }
 
-    private static List<TargetStatus> fetchAll(String[] targets) throws InterruptedException {
-        List<Future<TargetStatus>> futures = new ArrayList<>(targets.length);
+    /** GetStatus of every target in parallel, in the order given. */
+    static List<TargetStatus> fetchAll(List<String> targets) throws InterruptedException {
+        List<Future<TargetStatus>> futures = new ArrayList<>(targets.size());
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             for (String target : targets) {
                 futures.add(executor.submit(() -> fetchStatus(target)));
             }
-            List<TargetStatus> statuses = new ArrayList<>(targets.length);
-            for (int i = 0; i < targets.length; i++) {
+            List<TargetStatus> statuses = new ArrayList<>(targets.size());
+            for (int i = 0; i < targets.size(); i++) {
                 try {
                     statuses.add(futures.get(i).get());
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
-                    statuses.add(TargetStatus.failure(targets[i], cause.toString()));
+                    statuses.add(TargetStatus.failure(targets.get(i), cause.toString()));
                 }
             }
             return statuses;
