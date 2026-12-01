@@ -1,19 +1,26 @@
 package edu.inventory.node.grpc;
 
+import edu.inventory.contracts.v1.CommandReply;
+import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryItem;
 import edu.inventory.contracts.v1.InventoryQuery;
 import edu.inventory.contracts.v1.InventoryReply;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
 import edu.inventory.contracts.v1.ListInventoryReply;
 import edu.inventory.contracts.v1.ListInventoryRequest;
+import edu.inventory.domain.EventType;
 import edu.inventory.node.config.NodeProperties;
-import edu.inventory.node.inventory.InvalidRequestException;
-import edu.inventory.node.inventory.InventoryQueryService;
-import edu.inventory.node.inventory.InventoryList;
-import edu.inventory.node.inventory.InventoryRead;
-import edu.inventory.node.inventory.StockItem;
+import edu.inventory.node.core.CommandResult;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.NotPrimaryException;
+import edu.inventory.node.inventory.Command;
+import edu.inventory.node.inventory.InvalidRequestException;
+import edu.inventory.node.inventory.InventoryCommandService;
+import edu.inventory.node.inventory.InventoryList;
+import edu.inventory.node.inventory.InventoryQueryService;
+import edu.inventory.node.inventory.InventoryRead;
 import edu.inventory.node.inventory.ProductNotFoundException;
+import edu.inventory.node.inventory.StockItem;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -21,12 +28,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.CannotCreateTransactionException;
 
 import java.util.function.Supplier;
 
 /**
- * InventoryService adapter: maps protobuf to the inventory package and its exceptions to gRPC status codes
- * (docs/thiet-ke.md, section 5). ExecuteCommand is not implemented yet (returns UNIMPLEMENTED).
+ * InventoryService adapter: maps protobuf to the inventory package, results and exceptions to replies and
+ * gRPC status codes (docs/thiet-ke.md, section 5). No SQL and no business rules here.
  */
 @Service
 public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceImplBase {
@@ -34,10 +42,49 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
 
     private final NodeProperties properties;
     private final InventoryQueryService queries;
+    private final InventoryCommandService commands;
 
-    public InventoryGrpcService(NodeProperties properties, InventoryQueryService queries) {
+    public InventoryGrpcService(NodeProperties properties, InventoryQueryService queries,
+                                InventoryCommandService commands) {
         this.properties = properties;
         this.queries = queries;
+        this.commands = commands;
+    }
+
+    /**
+     * A committed command answers {@link CommandReply} with {@code committed = true}; a command rejected after
+     * checking the data answers the gRPC status of its {@code RejectionCode}, after its result was committed.
+     */
+    @Override
+    public void executeCommand(CommandRequest request, StreamObserver<CommandReply> responseObserver) {
+        respond(responseObserver, () -> {
+            Command command = Command.parse(request.getRequestId(), operation(request), request.getProductCode(),
+                    request.getProductName(), request.getUnit(), request.getQuantity());
+            return switch (commands.execute(command)) {
+                case CommandResult.Committed c -> CommandReply.newBuilder()
+                        .setCommitted(true)
+                        .setEventId(c.eventId().toString())
+                        .setEpoch(c.epoch())
+                        .setSeq(c.seq())
+                        .setVoucherNo(c.voucherNo() == null ? "" : c.voucherNo())
+                        .build();
+                case CommandResult.Rejected r ->
+                        throw Status.fromCode(Status.Code.valueOf(r.code().name())).withDescription(r.message())
+                                .asRuntimeException();
+            };
+        });
+    }
+
+    /** {@code null} for OPERATION_UNSPECIFIED and unknown values; {@link Command#parse} rejects those. */
+    private static EventType operation(CommandRequest request) {
+        return switch (request.getOperation()) {
+            case CREATE_PRODUCT -> EventType.CREATE_PRODUCT;
+            case STOCK_IN -> EventType.STOCK_IN;
+            case STOCK_OUT -> EventType.STOCK_OUT;
+            case POLICY_CHANGE -> EventType.POLICY_CHANGE;
+            case EPOCH_START -> EventType.EPOCH_START;
+            default -> null;
+        };
     }
 
     @Override
@@ -90,18 +137,24 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
 
     static StatusRuntimeException toStatus(RuntimeException error) {
         Status status = switch (error) {
+            case StatusRuntimeException e -> e.getStatus();
             case InvalidRequestException e -> Status.INVALID_ARGUMENT.withDescription(e.getMessage());
             case ProductNotFoundException e -> Status.NOT_FOUND.withDescription(e.getMessage());
+            case NotPrimaryException e -> Status.FAILED_PRECONDITION.withDescription(e.getMessage());
             case NodeUnavailableException e -> Status.UNAVAILABLE.withDescription(e.getMessage());
-            case DataAccessResourceFailureException e -> {
-                log.warn("node database is unavailable ({})", e.getMessage());
-                yield Status.UNAVAILABLE.withDescription("node database is unavailable");
-            }
+            // Reads fail getting a connection; writes fail opening the transaction (not a DataAccessException).
+            case DataAccessResourceFailureException e -> databaseUnavailable(e);
+            case CannotCreateTransactionException e -> databaseUnavailable(e);
             default -> {
                 log.error("unexpected error", error);
                 yield Status.INTERNAL.withDescription("internal error");
             }
         };
         return status.asRuntimeException();
+    }
+
+    private static Status databaseUnavailable(RuntimeException error) {
+        log.warn("node database is unavailable ({})", error.getMessage());
+        return Status.UNAVAILABLE.withDescription("node database is unavailable");
     }
 }
