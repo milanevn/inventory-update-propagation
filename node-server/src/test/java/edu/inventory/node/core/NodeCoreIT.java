@@ -52,8 +52,8 @@ class NodeCoreIT extends AbstractNodeIT {
         tx = new TransactionTemplate(transactionManager);
         jdbc.update("DELETE FROM processed_requests");
         jdbc.update("DELETE FROM operation_log");
-        jdbc.update("UPDATE node_state SET role = 'PRIMARY', epoch = 1, last_issued_seq = 0, last_applied_seq = 0 "
-                + "WHERE singleton = TRUE");
+        jdbc.update("UPDATE node_state SET role = 'PRIMARY', epoch = 1, last_issued_seq = 0, last_applied_seq = 0, "
+                + "status = 'READY' WHERE singleton = TRUE");
     }
 
     @Test void lockForWriteHoldsTheRowUntilTheTransactionEnds() {
@@ -194,10 +194,25 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
     }
 
+    @Test void advanceEpochOnlyMovesForwardAndMarkQuarantinedUpdatesStatus() {
+        tx.executeWithoutResult(status -> {
+            nodeState.lockForWrite();
+            nodeState.advanceEpoch(3);
+            nodeState.advanceEpoch(2);
+            nodeState.markQuarantined();
+        });
+
+        NodeState state = nodeState.read();
+        assertEquals(3, state.epoch());
+        assertEquals("QUARANTINED", state.status());
+    }
+
     @Test void writeMethodsRequireTheCallersTransaction() {
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.lockForWrite());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.issueNextSeq());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.markApplied(1));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.advanceEpoch(2));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.markQuarantined());
         assertThrows(IllegalTransactionStateException.class,
                 () -> operationLog.append(event(1, EventType.STOCK_IN, UUID.randomUUID()), COMMITTED_AT));
         assertEquals(0, nodeState.read().lastAppliedSeq());
