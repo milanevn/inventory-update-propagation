@@ -120,12 +120,12 @@ Một lệnh ghi đi qua hệ thống như sau:
 
 ### Ghi tại primary
 
-1. Từ chối nếu node không phải primary của epoch hiện hành (`FAILED_PRECONDITION`).
-2. Khóa `node_state` (`SELECT ... FOR UPDATE`) để tuần tự hóa thứ tự ghi.
+1. Kiểm tra định dạng request trước khi khóa (mục 5, "Lệnh ghi"). Request sai định dạng trả `INVALID_ARGUMENT` và không được lưu vào `processed_requests`.
+2. Khóa `node_state` (`SELECT ... FOR UPDATE`) để tuần tự hóa thứ tự ghi. Trên dòng vừa khóa, từ chối nếu node đang `QUARANTINED`, `RESTORING` (`UNAVAILABLE`, kiểm trước, vì trạng thái này áp dụng cho mọi RPC trừ `GetStatus` bất kể vai trò), rồi nếu node không phải primary (`FAILED_PRECONDITION`). Kiểm tra sau khi khóa nên một lần promote hay tự hạ vai trò chạy đồng thời không lọt qua được; lệnh bị từ chối ở bước này không được lưu.
 3. Kiểm tra `request_id` trong cùng khóa: đã xử lý với cùng nội dung thì trả lại kết quả cũ; khác nội dung thì `INVALID_ARGUMENT`.
-4. Kiểm tra lệnh với dữ liệu hiện có, trong cùng khóa (sản phẩm đã có, chưa có, đủ tồn kho). Lệnh bị từ chối chỉ lưu kết quả vào `processed_requests` rồi commit: không cấp `seq`, không tạo sự kiện.
+4. Kiểm tra lệnh với dữ liệu hiện có, trong cùng khóa (sản phẩm đã có, chưa có, đủ tồn kho, nhập kho không làm tồn vượt giới hạn `BIGINT`). Lệnh bị từ chối chỉ lưu kết quả vào `processed_requests` rồi commit: không cấp `seq`, không tạo sự kiện.
 5. Cấp `seq = last_issued_seq + 1` trong cùng khóa, nên rollback không tạo khoảng trống; `last_issued_seq` và `last_applied_seq` cùng tăng.
-6. Áp dụng sự kiện bằng `EventApplier` (mục 3): dữ liệu nghiệp vụ (xuất kho vẫn dùng `UPDATE` có điều kiện `quantity >= số lượng xuất` làm lớp chặn cuối), `operation_log` (kèm `committed_at`), `processed_requests`; commit. Không ghi gì riêng cho từng đích. Sau commit, đánh thức worker gửi.
+6. Áp dụng sự kiện bằng `EventApplier` (mục 3): dữ liệu nghiệp vụ (xuất kho vẫn dùng `UPDATE` có điều kiện `quantity >= số lượng xuất` làm lớp chặn cuối), `operation_log` (kèm `committed_at`), `processed_requests`; commit. Không ghi gì riêng cho từng đích. Trong transaction, phát tín hiệu `EventsCommitted` (package `core`, kèm `seq` vừa cấp); worker gửi nhận tín hiệu này sau khi commit (`@TransactionalEventListener(phase = AFTER_COMMIT)`), nên transaction bị rollback không đánh thức worker.
 
 ### Ba chính sách lan truyền
 
@@ -170,7 +170,7 @@ Replica chuyển tiếp nguyên vẹn `event_id` và `(epoch, seq)` gốc. Mọi
 ### Giao nhận và retry
 
 - At-least-once kết hợp áp dụng idempotent; không có exactly-once. `event_id` giữ nguyên qua mọi lần retry; thứ tự áp dụng là thứ tự `seq`, không theo timestamp.
-- Worker gửi được đánh thức bằng tín hiệu trong JVM sau mỗi commit, kèm polling dự phòng mỗi 500 ms. Tuyến S2, S3: mỗi lần gọi `ApplyEvents` gửi tối đa 100 sự kiện liên tục. Tuyến S4: mỗi lần gọi là đúng một lô; khi có sự kiện hệ thống xen giữa, lô có thể vượt 100 sự kiện.
+- Worker gửi được đánh thức bằng tín hiệu trong JVM sau mỗi commit (`EventsCommitted`, mục "Ghi tại primary"), kèm polling dự phòng mỗi 500 ms. Tuyến S2, S3: mỗi lần gọi `ApplyEvents` gửi tối đa 100 sự kiện liên tục. Tuyến S4: mỗi lần gọi là đúng một lô; khi có sự kiện hệ thống xen giữa, lô có thể vượt 100 sự kiện.
 - Chỉ `APPLIED` hoặc `DUPLICATE` mới là ACK; gRPC `OK` không đồng nghĩa với đã áp dụng. ACK cộng dồn chỉ là dời con trỏ: `replication_progress.last_acked_seq = min(last_applied_seq trong phản hồi, seq lớn nhất vừa gửi)`.
 - Khi timeout hoặc `UNAVAILABLE`: không dời con trỏ, retry với exponential backoff (bắt đầu 500 ms, nhân đôi, tối đa 30 giây, jitter ±20%). Trạng thái retry lưu trong `replication_progress`. Node gửi crash giữa lúc gửi thì khởi động lại gửi tiếp từ con trỏ; bên nhận áp dụng idempotent nên không trùng.
 - **Lấy bù do bên gửi chủ động.** Nhận `GAP_DETECTED` thì bên gửi đặt con trỏ về `last_applied_seq` mà bên nhận báo và gửi tiếp; `operation_log` giữ vĩnh viễn nên luôn còn dữ liệu để gửi lại, kể cả khi tiến độ bên nhận thấp hơn phần đã ACK (bên nhận bị lùi). Replica khởi động lại cũng được bắt kịp theo cách này, không tự kéo. `FetchEvents` chỉ dùng để replay toàn bộ khi phục hồi (mục 6).
@@ -195,10 +195,10 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 
 | Mã gRPC | Khi nào |
 |---|---|
-| `INVALID_ARGUMENT` | Request không hợp lệ; giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác |
+| `INVALID_ARGUMENT` | Request sai định dạng (lệnh ghi: xem "Lệnh ghi" bên dưới); giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác |
 | `NOT_FOUND` | Nhập, xuất hoặc truy vấn sản phẩm chưa có |
 | `ALREADY_EXISTS` | Tạo sản phẩm đã có |
-| `FAILED_PRECONDITION` | Không đủ tồn kho; node không phải primary; điều kiện promote không thỏa |
+| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; điều kiện promote không thỏa |
 | `UNAUTHENTICATED` | Thiếu hoặc sai token |
 | `UNAVAILABLE` | Không kết nối được peer; cơ sở dữ liệu của node không khả dụng (chờ tối đa `DB_CONNECTION_TIMEOUT_MS`, mặc định 2000 ms); node đang `QUARANTINED` hoặc `RESTORING` (trừ `GetStatus`) |
 | `DEADLINE_EXCEEDED` | Hết thời gian chờ |
@@ -211,7 +211,12 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | `GAP_DETECTED` | Thiếu sự kiện phía trước; bên gửi gửi lại từ `last_applied_seq + 1` |
 | `STALE_EPOCH` | Bên gửi thuộc epoch cũ |
 
-**Idempotency phía client:** mỗi lệnh kèm `request_id`; gửi lại cùng `request_id` nhận lại kết quả đã lưu, kể cả lệnh bị từ chối.
+**Lệnh ghi (`ExecuteCommand`):**
+
+- Request sai định dạng trả `INVALID_ARGUMENT`, được kiểm trước khi khóa và không được lưu: `request_id` không phải UUID dạng chuẩn 8-4-4-4-12 hex; `operation` không phải `CREATE_PRODUCT`, `STOCK_IN`, `STOCK_OUT`; `product_code` (và với tạo sản phẩm là `product_name`, `unit`) rỗng hoặc chỉ có khoảng trắng; nhập, xuất có `quantity ≤ 0`; có trường không thuộc thao tác (ví dụ `product_name` khi nhập kho, `quantity` khi tạo sản phẩm); `product_code` dài quá 64, `product_name` quá 200, `unit` quá 32 ký tự (đếm theo code point như `VARCHAR` của PostgreSQL); chuỗi chứa ký tự U+0000 (PostgreSQL không lưu được). `GetInventory` kiểm `product_code` theo cùng quy tắc.
+- Lệnh thành công trả `CommandReply` với `committed = true`. Lệnh bị từ chối khi kiểm tra với dữ liệu (`ALREADY_EXISTS`, `NOT_FOUND`, `FAILED_PRECONDITION` khi không đủ tồn kho hoặc nhập kho làm tồn vượt giới hạn) trả lỗi gRPC với mã đó, sau khi kết quả đã được commit vào `processed_requests`. `CommandReply` không dùng `committed = false`.
+
+**Idempotency phía client:** mỗi lệnh kèm `request_id`; gửi lại cùng `request_id` nhận lại kết quả đã lưu, kể cả lệnh bị từ chối khi kiểm tra với dữ liệu. Request sai định dạng và lệnh gửi tới node không phải primary không được lưu, nên gửi lại sẽ được xét lại từ đầu. Kết quả từ chối không có sự kiện nên chỉ nằm ở primary đã xử lý: sau promote, gửi lại lệnh đó tới primary mới được xét lại với dữ liệu lúc đó và có thể thành công (mục 8); lệnh đã thành công thì vẫn được nhận ra nhờ `processed_requests` đi cùng sự kiện (T23).
 
 **Deadline:** `GetStatus` 3 giây; mọi RPC còn lại (`ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`) 5 giây.
 

@@ -186,6 +186,42 @@ public class EventCodec {
         };
     }
 
+    /**
+     * {@code response_payload} of a command rejected after checking the data:
+     * {@code {"committed": false, "code", "message"}}. No event exists for it.
+     *
+     * @throws IllegalArgumentException if the code is missing or the message is blank
+     */
+    public String rejectedResponsePayload(RejectionCode code, String message) {
+        CommandResult.Rejected rejected = new CommandResult.Rejected(code, message);
+        return write(new RejectedCommandJson(false, rejected.code(), rejected.message()));
+    }
+
+    /**
+     * Parses the stored {@code response_payload} of a client command, committed or rejected, to answer a
+     * retry with the same {@code request_id}.
+     *
+     * @throws IllegalArgumentException if the JSON is not a command result (for example a policy result)
+     */
+    public CommandResult commandResult(String responsePayload) {
+        StoredCommandJson stored;
+        try {
+            stored = json.readValue(responsePayload, StoredCommandJson.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid command response_payload: " + responsePayload, e);
+        }
+        if (Boolean.TRUE.equals(stored.committed())) {
+            if (stored.eventId() == null || stored.epoch() == null || stored.seq() == null
+                    || stored.code() != null || stored.message() != null)
+                throw new IllegalArgumentException("Invalid committed response_payload: " + responsePayload);
+            return new CommandResult.Committed(stored.eventId(), stored.epoch(), stored.seq(), stored.voucherNo());
+        }
+        if (stored.committed() == null || stored.eventId() != null || stored.epoch() != null
+                || stored.seq() != null || stored.voucherNo() != null)
+            throw new IllegalArgumentException("Invalid rejected response_payload: " + responsePayload);
+        return new CommandResult.Rejected(stored.code(), stored.message());
+    }
+
     private String write(Object value) {
         try {
             return json.writeValueAsString(value);
@@ -221,5 +257,13 @@ public class EventCodec {
     }
 
     private record PolicyResultJson(boolean accepted, long configurationVersion) {
+    }
+
+    private record RejectedCommandJson(boolean committed, RejectionCode code, String message) {
+    }
+
+    /** Reads both command result shapes; which fields may be set is checked in {@link #commandResult}. */
+    private record StoredCommandJson(Boolean committed, UUID eventId, Long epoch, Long seq, String voucherNo,
+                                     RejectionCode code, String message) {
     }
 }

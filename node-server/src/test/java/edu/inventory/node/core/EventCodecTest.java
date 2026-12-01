@@ -81,6 +81,43 @@ class EventCodecTest {
                 tree(codec.responsePayload(event(new PolicyChanged(PolicyParameter.BATCH_SIZE, 5, 2)))));
     }
 
+    @Test void rejectedCommandStoresCodeAndMessageWithoutEvent() {
+        String response = codec.rejectedResponsePayload(RejectionCode.NOT_FOUND, "Product not found: P-09");
+
+        assertEquals(tree("{\"committed\":false,\"code\":\"NOT_FOUND\",\"message\":\"Product not found: P-09\"}"),
+                tree(response));
+        assertThrows(IllegalArgumentException.class, () -> codec.rejectedResponsePayload(null, "x"));
+        assertThrows(IllegalArgumentException.class, () -> codec.rejectedResponsePayload(RejectionCode.NOT_FOUND, " "));
+    }
+
+    /** A retried request is answered from the stored response_payload (design section 4, step 3). */
+    @Test void storedResponsesParseBackToTheCommandResult() {
+        EventEnvelope stockOut = event(new StockOut("P-01", 3, "OUT-2-7"));
+        EventEnvelope create = event(new ProductCreated("P-01", "Laptop", "pcs"));
+
+        assertEquals(new CommandResult.Committed(stockOut.eventId(), 2, 7, "OUT-2-7"),
+                codec.commandResult(codec.responsePayload(stockOut)));
+        assertEquals(new CommandResult.Committed(create.eventId(), 2, 7, null),
+                codec.commandResult(codec.responsePayload(create)));
+        assertEquals(new CommandResult.Rejected(RejectionCode.FAILED_PRECONDITION, "Not enough stock"),
+                codec.commandResult(codec.rejectedResponsePayload(RejectionCode.FAILED_PRECONDITION, "Not enough stock")));
+    }
+
+    @Test void malformedStoredResponsesAreRejected() {
+        UUID eventId = UUID.randomUUID();
+        List<String> malformed = List.of(
+                "{\"accepted\":true,\"configurationVersion\":2}",
+                "{\"committed\":true,\"eventId\":\"" + eventId + "\",\"epoch\":2}",
+                "{\"committed\":true,\"eventId\":\"" + eventId + "\",\"epoch\":2,\"seq\":7,\"code\":\"NOT_FOUND\"}",
+                "{\"committed\":false,\"message\":\"no code\"}",
+                "{\"committed\":false,\"code\":\"UNAVAILABLE\",\"message\":\"not a command rejection\"}",
+                "{\"committed\":false,\"code\":\"NOT_FOUND\",\"message\":\"x\",\"seq\":7}",
+                "not json");
+        for (String bad : malformed) {
+            assertThrows(IllegalArgumentException.class, () -> codec.commandResult(bad), bad);
+        }
+    }
+
     @Test void epochStartHasNoRequest() {
         EventEnvelope epochStart = event(new EpochStarted("S2", "S2"));
 
