@@ -32,7 +32,7 @@ Hệ thống quản lý kho phân tán gồm 4 node S1..S4, replication tự xâ
 3. **Ghi nguyên tử.** Dữ liệu nghiệp vụ, `operation_log` và `processed_requests` ghi trong cùng một transaction. Không có outbox: `operation_log` là hàng chờ gửi, mỗi đích chỉ có một con trỏ trong `replication_progress` (thiết kế, quyết định 17). Trạng thái bền phải nằm trong PostgreSQL, không dựa vào shutdown hook (`stop-local.ps1` tương đương crash).
 4. **Hợp đồng.** `contracts/src/main/proto/inventory.proto` là nguồn chuẩn; không sửa code sinh tự động. Thay đổi không tương thích ngược phải hỏi người dùng trước.
 5. **Schema.** Không sửa migration đã phát hành; mọi thay đổi là migration mới `V<n>__<mo_ta>.sql`.
-6. **Phạm vi.** Chỉ sửa module, package của việc đang làm. Không refactor rộng. Không thêm thư viện, plugin hay công cụ mới khi chưa được đồng ý. Thư viện có trong BOM của Spring Boot hoặc gRPC không ghi version riêng. Không dùng Lombok.
+6. **Phạm vi.** Chỉ sửa module, package của việc đang làm. Chỉ làm những gì công việc đang làm yêu cầu (mã việc ghi trong mô tả Pull Request); thấy việc thuộc công việc khác hoặc chưa được giao thì ghi vào mục "Ngoài phạm vi" của Pull Request và hỏi người dùng, không làm trước. Không refactor rộng. Không thêm thư viện, plugin hay công cụ mới khi chưa được đồng ý. Thư viện có trong BOM của Spring Boot hoặc gRPC không ghi version riêng. Không dùng Lombok.
 7. **Cấu hình.** Không hardcode cổng, địa chỉ, vai trò node; đọc từ `application.yml` và biến môi trường. Thêm biến môi trường thì cập nhật bảng cấu hình trong `docs/van-hanh.md`.
 8. **Không tự thao tác ra bên ngoài.** Không `git push`, merge, tạo Pull Request, đổi cài đặt GitHub, hay xóa dữ liệu PostgreSQL (`local-pg.ps1 reset` / `destroy`) khi chưa được người dùng đồng ý. Không commit thẳng lên `main`.
 9. **Không ghi thông tin nhạy cảm.** Không đưa bí mật, đường dẫn máy cá nhân, tên hay thông tin cá nhân của thành viên vào repo.
@@ -42,8 +42,9 @@ Hệ thống quản lý kho phân tán gồm 4 node S1..S4, replication tự xâ
 
 - Java 21; dùng `record` cho dữ liệu bất biến. Log bằng SLF4J, không `System.out` trong server; log replication có `seq` và `event_id`.
 - gRPC service mới: Spring bean kế thừa lớp `*ImplBase` sinh từ `.proto`; được đăng ký tự động, không sửa `GrpcServerLifecycle`. Ngoại lệ duy nhất: gắn `ServerInterceptor` kiểm tra token (thiết kế mục 5).
-- Mỗi package tự quản lý repository JDBC của mình; lớp trong `grpc` không chứa SQL hay quy tắc nghiệp vụ. Ngoại lệ: `EventApplier` trong `core` ghi hiệu lực của một sự kiện vào bảng của `inventory`, `policy`, `recovery` (thiết kế mục 3, "Định dạng JSON").
-- Test: unit test `*Test`; integration test `*IT` kế thừa `AbstractNodeIT`. Mỗi test tự dọn dữ liệu, không phụ thuộc thứ tự. Chính sách trễ test bằng đồng hồ mô phỏng, không `sleep`. Test của kịch bản nghiệm thu ghi mã `Txx` trong Javadoc.
+- Mỗi package tự quản lý repository JDBC của mình; lớp trong `grpc` không chứa SQL hay quy tắc nghiệp vụ. Ngoại lệ: `EventApplier` trong `core` ghi hiệu lực của một sự kiện vào bảng của `inventory`, `policy`, `recovery` (thiết kế mục 3, "Định dạng JSON"); truy vấn đọc được JOIN chỉ đọc `node_state` để trả vị trí của node (`epoch`, `last_applied_seq`) cùng dữ liệu trong một snapshot (FR-07). Chống trùng request (`processed_requests`) đi qua `core.ProcessedRequestRepository`.
+- Đọc thời gian từ bean `java.time.Clock`, không gọi `Instant.now()`.
+- Test: unit test `*Test`; integration test `*IT` kế thừa `AbstractNodeIT`. Mỗi test tự dọn dữ liệu, không phụ thuộc thứ tự. Chính sách trễ test bằng đồng hồ mô phỏng (`MutableClock`), không `sleep`. Test của kịch bản nghiệm thu ghi mã `Txx` trong Javadoc.
 - Nhánh tạo từ `main`, tên theo bảng trong `CONTRIBUTING.md` mục 2: `feature/<module>-<mo-ta>`, `contract/<mo-ta>`, `fix/<module>-<mo-ta>`, `test/<mo-ta>`, `ops/<mo-ta>`, `docs/<mo-ta>`. Commit theo Conventional Commits, scope là tên module; phần mô tả commit viết bằng tiếng Việt.
 
 ## Lệnh thường dùng
