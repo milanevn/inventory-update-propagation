@@ -164,7 +164,7 @@ Node quay lại sau khi đã có promote (S1, hoặc S2 khi không còn là ngu�
    - lô có cả phần đã có và phần mới: so từng sự kiện đã có; có một sự kiện khác nội dung thì trả `CONFLICT` cho cả lô và không áp dụng gì; còn lại bỏ qua phần đã có, áp dụng phần mới và trả `APPLIED`; cả lô đều đã có thì `DUPLICATE`;
    - đúng thứ tự: áp dụng nghiệp vụ, ghi log (`committed_at` theo đồng hồ của replica) và `processed_requests`, tăng `last_applied_seq`. Node là nguồn của S4 không ghi gì thêm: worker tuyến S4 đọc thẳng `operation_log` của node theo con trỏ của S4;
    - dữ liệu đã lệch nguồn cũng trả `CONFLICT` cho cả lô, không áp dụng gì và đưa node sang `QUARANTINED`: một sự kiện mới mang `event_id` đã có ở `seq` khác, hoặc không áp dụng được vào dữ liệu hiện có (mục 3, "Định dạng JSON"). Trường hợp sau làm rollback cả lô, rồi `QUARANTINED` được ghi trong một transaction riêng.
-3. Commit, rồi trả `ApplyReply` kèm `last_applied_seq` hiện tại.
+3. Trong transaction, phát `EventsCommitted` (kèm `seq` cuối vừa áp dụng) như ở "Ghi tại primary", để worker của các đích mà node này là nguồn (tuyến S4 khi node là S2) được đánh thức sau commit. Commit, rồi trả `ApplyReply` kèm `last_applied_seq` hiện tại.
 
 Replica chuyển tiếp nguyên vẹn `event_id` và `(epoch, seq)` gốc. Mọi node lưu đầy đủ operation log và `processed_requests`, nên node nào được promote cũng giữ được khả năng chống trùng request.
 
@@ -196,10 +196,10 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 
 | Mã gRPC | Khi nào |
 |---|---|
-| `INVALID_ARGUMENT` | Request sai định dạng (lệnh ghi: xem "Lệnh ghi" bên dưới); giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác |
+| `INVALID_ARGUMENT` | Request sai định dạng (lệnh ghi: xem "Lệnh ghi" bên dưới); giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác; lô `ApplyEvents` sai định dạng (mục 4, "Áp dụng tại replica") |
 | `NOT_FOUND` | Nhập, xuất hoặc truy vấn sản phẩm chưa có |
 | `ALREADY_EXISTS` | Tạo sản phẩm đã có |
-| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; điều kiện promote không thỏa |
+| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; `ApplyEvents` tới node đang là primary khi epoch bên gửi không cũ hơn epoch của node; điều kiện promote không thỏa |
 | `UNAUTHENTICATED` | Thiếu hoặc sai token |
 | `UNAVAILABLE` | Không kết nối được peer; cơ sở dữ liệu của node không khả dụng (chờ tối đa `DB_CONNECTION_TIMEOUT_MS`, mặc định 2000 ms); node đang `QUARANTINED` hoặc `RESTORING` (trừ `GetStatus`) |
 | `DEADLINE_EXCEEDED` | Hết thời gian chờ |

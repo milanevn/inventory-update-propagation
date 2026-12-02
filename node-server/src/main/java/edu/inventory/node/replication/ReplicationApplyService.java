@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -107,67 +108,37 @@ public class ReplicationApplyService {
             throw new NodeNotReplicaException("Node " + properties.id() + " is " + state.role());
         }
 
-        long currentEpoch = state.epoch();
-        if (senderEpoch > currentEpoch) {
+        long epoch = state.epoch();
+        if (senderEpoch > epoch) {
             nodeState.advanceEpoch(senderEpoch);
-            currentEpoch = senderEpoch;
+            epoch = senderEpoch;
             log.info("node_id={} epoch advanced {} -> {} source={} seq={}..{} event_id={}",
-                    properties.id(), state.epoch(), currentEpoch, sourceNodeId, firstSeq, lastSeq, firstEventId);
+                    properties.id(), state.epoch(), epoch, sourceNodeId, firstSeq, lastSeq, firstEventId);
         }
 
         long applied = state.lastAppliedSeq();
         if (firstSeq > applied + 1) {
             log.warn("node_id={} GAP_DETECTED source={} epoch={} seq={}..{} event_id={} last_applied_seq={}",
-                    properties.id(), sourceNodeId, currentEpoch, firstSeq, lastSeq, firstEventId, applied);
-            return new DeliveryReceipt(ApplyCode.GAP_DETECTED, currentEpoch, applied,
+                    properties.id(), sourceNodeId, epoch, firstSeq, lastSeq, firstEventId, applied);
+            return new DeliveryReceipt(ApplyCode.GAP_DETECTED, epoch, applied,
                     "Expected next seq " + (applied + 1) + " but received " + firstSeq);
         }
 
-        if (firstSeq <= applied) {
-            long overlapEnd = Math.min(lastSeq, applied);
-            Map<Long, EventEnvelope> existingBySeq = replicationLog.findBySeqRange(firstSeq, overlapEnd);
-            for (EventEnvelope incoming : events) {
-                if (incoming.seq() > applied) {
-                    break;
-                }
-                EventEnvelope existing = existingBySeq.get(incoming.seq());
-                if (existing == null || !sameContent(existing, incoming)) {
-                    nodeState.markQuarantined();
-                    String reason = existing == null
-                            ? "Missing operation_log entry at already-applied seq " + incoming.seq()
-                            : "Conflicting content at seq " + incoming.seq();
-                    log.error("node_id={} CONFLICT source={} epoch={} seq={} event_id={} request_id={} "
-                                    + "last_applied_seq={} reason={}",
-                            properties.id(), sourceNodeId, currentEpoch, incoming.seq(), incoming.eventId(),
-                            incoming.requestId(), applied, reason);
-                    return new DeliveryReceipt(ApplyCode.CONFLICT, currentEpoch, applied, reason);
-                }
-            }
+        Optional<DeliveryReceipt> overlapConflict = checkAlreadyApplied(sourceNodeId, epoch, applied, events);
+        if (overlapConflict.isPresent()) {
+            return overlapConflict.get();
         }
 
         List<EventEnvelope> newEvents = events.stream().filter(e -> e.seq() > applied).toList();
         if (newEvents.isEmpty()) {
             log.debug("node_id={} DUPLICATE source={} epoch={} seq={}..{} event_id={} last_applied_seq={}",
-                    properties.id(), sourceNodeId, currentEpoch, firstSeq, lastSeq, firstEventId, applied);
-            return new DeliveryReceipt(ApplyCode.DUPLICATE, currentEpoch, applied, "All events already applied");
+                    properties.id(), sourceNodeId, epoch, firstSeq, lastSeq, firstEventId, applied);
+            return new DeliveryReceipt(ApplyCode.DUPLICATE, epoch, applied, "All events already applied");
         }
 
-        List<UUID> newEventIds = newEvents.stream().map(EventEnvelope::eventId).toList();
-        Map<UUID, Long> existingEventIds = replicationLog.findSeqByEventIds(newEventIds);
-        if (!existingEventIds.isEmpty()) {
-            EventEnvelope conflicting = newEvents.stream()
-                    .filter(e -> existingEventIds.containsKey(e.eventId()))
-                    .findFirst()
-                    .orElseThrow();
-            long existingSeq = existingEventIds.get(conflicting.eventId());
-            nodeState.markQuarantined();
-            String reason = "Duplicate event_id " + conflicting.eventId() + " already stored at seq " + existingSeq
-                    + ", received at seq " + conflicting.seq();
-            log.error("node_id={} CONFLICT source={} epoch={} seq={} event_id={} request_id={} "
-                            + "last_applied_seq={} reason={}",
-                    properties.id(), sourceNodeId, currentEpoch, conflicting.seq(), conflicting.eventId(),
-                    conflicting.requestId(), applied, reason);
-            return new DeliveryReceipt(ApplyCode.CONFLICT, currentEpoch, applied, reason);
+        Optional<DeliveryReceipt> reusedEventId = checkEventIdReuse(sourceNodeId, epoch, applied, newEvents);
+        if (reusedEventId.isPresent()) {
+            return reusedEventId.get();
         }
 
         for (EventEnvelope event : newEvents) {
@@ -183,18 +154,74 @@ public class ReplicationApplyService {
         publisher.publishEvent(new EventsCommitted(lastSeq));
 
         log.info("node_id={} APPLIED source={} epoch={} seq={}..{} applied_count={} event_id={} last_applied_seq={}",
-                properties.id(), sourceNodeId, currentEpoch, firstSeq, lastSeq, newEvents.size(),
+                properties.id(), sourceNodeId, epoch, firstSeq, lastSeq, newEvents.size(),
                 firstEventId, lastSeq);
-        return new DeliveryReceipt(ApplyCode.APPLIED, currentEpoch, lastSeq,
+        return new DeliveryReceipt(ApplyCode.APPLIED, epoch, lastSeq,
                 "Applied " + newEvents.size() + " event(s)");
+    }
+
+    /**
+     * Mixed or duplicate batch (T28): compares every incoming event at or below {@code applied} with the
+     * stored one. Any difference, or a missing log row, is a {@code CONFLICT} for the whole batch.
+     */
+    private Optional<DeliveryReceipt> checkAlreadyApplied(String sourceNodeId, long epoch, long applied,
+                                                          List<EventEnvelope> events) {
+        long firstSeq = events.get(0).seq();
+        if (firstSeq > applied) {
+            return Optional.empty();
+        }
+        long lastSeq = events.get(events.size() - 1).seq();
+        Map<Long, EventEnvelope> existingBySeq = replicationLog.findBySeqRange(firstSeq, Math.min(lastSeq, applied));
+        for (EventEnvelope incoming : events) {
+            if (incoming.seq() > applied) {
+                break;
+            }
+            EventEnvelope existing = existingBySeq.get(incoming.seq());
+            if (existing == null) {
+                return Optional.of(conflict(sourceNodeId, epoch, applied, incoming,
+                        "Missing operation_log entry at already-applied seq " + incoming.seq()));
+            }
+            if (!sameContent(existing, incoming)) {
+                return Optional.of(conflict(sourceNodeId, epoch, applied, incoming,
+                        "Conflicting content at seq " + incoming.seq()));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** A new event whose {@code event_id} is already stored at another seq means the replica diverged. */
+    private Optional<DeliveryReceipt> checkEventIdReuse(String sourceNodeId, long epoch, long applied,
+                                                        List<EventEnvelope> newEvents) {
+        Map<UUID, Long> existingEventIds = replicationLog.findSeqByEventIds(
+                newEvents.stream().map(EventEnvelope::eventId).toList());
+        return newEvents.stream()
+                .filter(e -> existingEventIds.containsKey(e.eventId()))
+                .findFirst()
+                .map(e -> conflict(sourceNodeId, epoch, applied, e, "Duplicate event_id " + e.eventId()
+                        + " already stored at seq " + existingEventIds.get(e.eventId()) + ", received at seq " + e.seq()));
+    }
+
+    /** Quarantines this node in the caller's transaction and builds the {@code CONFLICT} reply. */
+    private DeliveryReceipt conflict(String sourceNodeId, long epoch, long applied, EventEnvelope event,
+                                     String reason) {
+        nodeState.markQuarantined();
+        logConflict(sourceNodeId, epoch, applied, event, reason);
+        return new DeliveryReceipt(ApplyCode.CONFLICT, epoch, applied, reason);
+    }
+
+    private void logConflict(String sourceNodeId, long epoch, long applied, EventEnvelope event, String reason) {
+        log.error("node_id={} CONFLICT source={} epoch={} seq={} event_id={} request_id={} last_applied_seq={} reason={}",
+                properties.id(), sourceNodeId, epoch, event.seq(), event.eventId(), event.requestId(), applied, reason);
     }
 
     /**
      * Runs after the apply transaction rolled back because a new event could not be applied to the
      * replica's current tables (data diverged from the source). Persists {@code QUARANTINED} in a
-     * fresh transaction so the rollback of the batch never undoes the quarantine state.
+     * fresh transaction so the rollback of the batch never undoes the quarantine state. If the node is no
+     * longer a {@code READY} replica by then (promoted, or already quarantined/restoring), its state is left
+     * as is. Package-private for {@code ReplicationApplyIT}.
      */
-    private DeliveryReceipt quarantineAfterDivergence(String sourceNodeId, long senderEpoch,
+    DeliveryReceipt quarantineAfterDivergence(String sourceNodeId, long senderEpoch,
                                                       ReplicaDivergedException cause) {
         EventEnvelope failed = cause.event();
         return Objects.requireNonNull(tx.execute(status -> {
@@ -208,14 +235,17 @@ public class ReplicationApplyService {
                 nodeState.markQuarantined();
             }
             String reason = cause.getMessage();
-            log.error("node_id={} CONFLICT source={} epoch={} seq={} event_id={} request_id={} "
-                            + "last_applied_seq={} reason={}",
-                    properties.id(), sourceNodeId, currentEpoch, failed.seq(), failed.eventId(),
-                    failed.requestId(), state.lastAppliedSeq(), reason);
+            logConflict(sourceNodeId, currentEpoch, state.lastAppliedSeq(), failed, reason);
             return new DeliveryReceipt(ApplyCode.CONFLICT, currentEpoch, state.lastAppliedSeq(), reason);
         }));
     }
 
+    /**
+     * Format checks done before locking {@code node_state}; a malformed batch changes nothing.
+     * {@code destination_node_id} may be empty (only a non-empty value must name this node), and
+     * {@code source_node_id} is not checked: it is used for logs only, while ordering and fencing rely
+     * on {@code seq} and the sender epoch.
+     */
     private void validateBatch(String destinationNodeId, long senderEpoch, List<EventEnvelope> events) {
         if (senderEpoch < 1) {
             throw new IllegalArgumentException("senderEpoch must be >= 1: " + senderEpoch);

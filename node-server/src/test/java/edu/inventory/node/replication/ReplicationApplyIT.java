@@ -11,6 +11,8 @@ import edu.inventory.contracts.v1.ReplicationEvent;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventType;
+import edu.inventory.domain.ReplicationTransport;
+import edu.inventory.domain.ReplicationTransport.DeliveryReceipt;
 import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.EventPayload;
 import edu.inventory.node.core.EventPayload.EpochStarted;
@@ -74,6 +76,7 @@ class ReplicationApplyIT extends AbstractNodeIT {
     @Autowired NodeStateRepository nodeState;
     @Autowired EventCodec codec;
     @Autowired CommitSignals signals;
+    @Autowired ReplicationApplyService applyService;
 
     private ManagedChannel channel;
     private ReplicationServiceGrpc.ReplicationServiceBlockingStub stub;
@@ -341,6 +344,41 @@ class ReplicationApplyIT extends AbstractNodeIT {
         assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
         assertEquals("QUARANTINED", nodeState.read().status());
         assertEquals(List.of(), signals.seqs);
+    }
+
+    /** T06: an already-applied seq whose operation_log row is missing cannot be compared, so it is a CONFLICT. */
+    @Test void alreadyAppliedSeqWithoutLogRowReturnsConflictAndQuarantines() {
+        EventEnvelope e1 = envelope(1, 1, new ProductCreated("P-01", "Pen", "pcs"));
+        EventEnvelope e2 = envelope(1, 2, new StockIn("P-01", 4, "IN-1-2"));
+        assertEquals(ApplyCode.APPLIED, applyBatch("S1", 1, List.of(e1)).getResult());
+        jdbc.update("UPDATE node_state SET last_applied_seq = 2 WHERE singleton = TRUE"); // seq 2 has no log row
+
+        ApplyReply reply = applyBatch("S1", 1, List.of(e2));
+
+        assertEquals(ApplyCode.CONFLICT, reply.getResult());
+        assertEquals(2L, reply.getLastAppliedSeq());
+        assertTrue(reply.getMessage().contains("Missing operation_log entry"));
+        assertEquals("QUARANTINED", nodeState.read().status());
+    }
+
+    /** The quarantine transaction after a diverged batch leaves a node that is no longer a READY replica alone. */
+    @Test void quarantineAfterDivergenceKeepsStateOfNodeThatIsNoLongerReadyReplica() {
+        EventEnvelope failed = envelope(1, 1, new StockOut("P-01", 1, "OUT-1-1"));
+        ReplicaDivergedException divergence =
+                new ReplicaDivergedException(failed, new IllegalStateException("not enough stock"));
+
+        jdbc.update("UPDATE node_state SET role = 'PRIMARY', epoch = 2 WHERE singleton = TRUE");
+        DeliveryReceipt promoted = applyService.quarantineAfterDivergence("S1", 3, divergence);
+        assertEquals(ReplicationTransport.ApplyCode.CONFLICT, promoted.code());
+        assertEquals(2L, promoted.receiverEpoch());
+        assertEquals("PRIMARY", nodeState.read().role());
+        assertEquals(2L, nodeState.read().epoch());
+        assertEquals("READY", nodeState.read().status());
+
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', status = 'RESTORING' WHERE singleton = TRUE");
+        applyService.quarantineAfterDivergence("S1", 3, divergence);
+        assertEquals("RESTORING", nodeState.read().status());
+        assertEquals(2L, nodeState.read().epoch());
     }
 
     @Test void rejectsMalformedOrNonContiguousBatchesWithInvalidArgument() {
