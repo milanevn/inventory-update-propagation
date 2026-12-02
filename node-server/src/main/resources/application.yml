@@ -19,7 +19,7 @@ node:
   id: ${NODE_ID:S1}
   role: ${NODE_ROLE:PRIMARY}
   grpc-port: ${GRPC_PORT:9101}
-# Peer endpoints (host:port). Not consumed yet; reserved for the replication transport.
+# Peer endpoints (host:port), read by ClusterProperties for replication transport.
 cluster:
   peers:
     s1: ${PEER_S1:localhost:9101}
