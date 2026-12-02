@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện) và `InventoryService` tại từng node: `ExecuteCommand` ghi tại primary (dữ liệu, `operation_log` và kết quả request trong một transaction), `GetInventory`, `ListInventory` ở mọi node. Chưa có lan truyền sang replica; các RPC còn lại trả `UNIMPLEMENTED`.
+**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện) và `InventoryService` tại từng node: `ExecuteCommand` ghi tại primary (dữ liệu, `operation_log` và kết quả request trong một transaction), `GetInventory`, `ListInventory` ở mọi node; `ReplicationService.ApplyEvents` (replica nhận và áp dụng lô sự kiện). Chưa có worker gửi nên chưa lan truyền giữa các node; các RPC còn lại trả `UNIMPLEMENTED`.
 
 ## Yêu cầu
 

@@ -96,6 +96,32 @@ public class NodeStateRepository {
     }
 
     /**
+     * Moves {@code node_state.epoch} forward to {@code epoch} when a peer from a newer epoch contacts
+     * this node. Call under {@link #lockForWrite()}.
+     *
+     * @throws IllegalArgumentException if {@code epoch < 1}
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void advanceEpoch(long epoch) {
+        if (epoch < 1) {
+            throw new IllegalArgumentException("epoch must be >= 1: " + epoch);
+        }
+        jdbc.update("""
+                UPDATE node_state
+                   SET epoch = ?, updated_at = CURRENT_TIMESTAMP
+                 WHERE singleton = TRUE AND epoch < ?""", epoch, epoch);
+    }
+
+    /**
+     * Transitions the node to {@code QUARANTINED} (replication conflict or invariant failure).
+     * Call under {@link #lockForWrite()}.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void markQuarantined() {
+        jdbc.update("UPDATE node_state SET status = 'QUARANTINED', updated_at = CURRENT_TIMESTAMP WHERE singleton = TRUE");
+    }
+
+    /**
      * Stores {@code initialRole} only if the node has no role yet (fresh database). Called once at startup
      * by {@code NodeRoleInitializer}; opens its own transaction (see the class comment).
      *
