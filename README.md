@@ -77,7 +77,7 @@ java -jar $cli promote                         # đưa node mới nhất lên pr
 - Địa chỉ node lấy từ `PEER_S1` … `PEER_S4` (mặc định `localhost:9101` … `localhost:9104`). `status` nhận thêm danh sách `host:port` nếu muốn hỏi node khác.
 - Mã thoát: `0` thành công, `1` lỗi (kể cả khi có node không trả lời), `2` sai cú pháp.
 
-Hiện server mới cài `GetStatus`; các lệnh khác nhận `UNIMPLEMENTED` cho tới khi RPC tương ứng được cài (xem "Tình trạng triển khai").
+Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory` đã chạy với server; `set-delay`, `set-batch`, `promote` nhận `UNIMPLEMENTED` cho tới khi RPC tương ứng được cài (xem "Tình trạng triển khai").
 
 Cổng, biến môi trường, quản lý cụm, triển khai trên 4 máy và quy trình xử lý sự cố: [docs/van-hanh.md](docs/van-hanh.md).
 

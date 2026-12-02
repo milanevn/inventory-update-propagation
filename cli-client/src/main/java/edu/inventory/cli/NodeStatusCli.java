@@ -9,7 +9,6 @@ import io.grpc.StatusRuntimeException;
 
 import java.io.PrintStream;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -59,13 +58,14 @@ final class NodeStatusCli {
         }
     }
 
+    /**
+     * The primary the lag is measured against: the same node writes are sent to ({@link ClusterView#choosePrimary}).
+     * None when no node answered as PRIMARY, or when several are PRIMARY in the highest epoch (lag is then n/a).
+     */
     static Optional<NodeStatusReply> selectPrimary(List<TargetStatus> statuses) {
-        return statuses.stream()
-                .map(TargetStatus::reply)
-                .filter(Objects::nonNull)
-                .filter(reply -> "PRIMARY".equals(reply.getRole()))
-                .max(Comparator.comparingLong(NodeStatusReply::getEpoch)
-                        .thenComparingLong(NodeStatusReply::getLastIssuedSeq));
+        return ClusterView.choosePrimary(statuses) instanceof ClusterView.PrimaryChoice.Found found
+                ? Optional.of(found.primary().reply())
+                : Optional.empty();
     }
 
     static String formatLine(TargetStatus status, Optional<NodeStatusReply> primary) {
