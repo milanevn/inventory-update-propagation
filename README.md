@@ -40,7 +40,7 @@ cd inventory-update-propagation
 .\scripts\local-pg.ps1 init          # tạo PostgreSQL cho S1..S4 (5541..5544) và TEST (5549)
 .\scripts\doctor.ps1                 # kiểm tra môi trường, không được có dòng FAIL
 .\mvnw.cmd -B -ntp clean install     # build, unit test và integration test
-.\scripts\run-local.ps1              # chạy S1..S4, chờ đến khi JVM khởi động xong
+.\scripts\run-local.ps1              # chạy S1..S4, chờ đến khi GetStatus trả READY
 .\scripts\cluster-status.ps1         # xem trạng thái các node
 ```
 
