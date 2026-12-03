@@ -9,16 +9,19 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Immediate propagation policy for the {@code S1 -> S2} route (docs/thiet-ke.md, section 4).
+ * Immediate propagation policy for routes that use immediate delivery (docs/thiet-ke.md, section 4).
  *
- * <p>Selects up to {@value #MAX_EVENTS_PER_BATCH} contiguous events immediately after the
- * destination cursor in ascending {@code seq} order. Stops before any non-contiguous sequence so
- * events are never skipped or reordered.
+ * <p>Selects the contiguous events immediately after the destination cursor in ascending
+ * {@code seq} order. Stops before any non-contiguous sequence so events are never skipped or
+ * reordered. The worker applies the per-call transport limit.
  */
 @Component
 public class ImmediateReplicationPolicy implements ReplicationPolicy {
 
-    public static final int MAX_EVENTS_PER_BATCH = 100;
+    @Override
+    public String destinationNodeId() {
+        return "S2";
+    }
 
     @Override
     public List<EventEnvelope> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
@@ -31,8 +34,7 @@ public class ImmediateReplicationPolicy implements ReplicationPolicy {
             return List.of();
         }
 
-        int capacity = Math.min(candidates.size(), MAX_EVENTS_PER_BATCH);
-        List<EventEnvelope> selected = new ArrayList<>(capacity);
+        List<EventEnvelope> selected = new ArrayList<>(candidates.size());
         long expectedSeq = afterSeq + 1;
         for (CommittedEvent candidate : candidates) {
             if (candidate == null) {
@@ -43,9 +45,6 @@ public class ImmediateReplicationPolicy implements ReplicationPolicy {
                 break;
             }
             selected.add(event);
-            if (selected.size() == MAX_EVENTS_PER_BATCH) {
-                break;
-            }
             expectedSeq++;
         }
         return List.copyOf(selected);

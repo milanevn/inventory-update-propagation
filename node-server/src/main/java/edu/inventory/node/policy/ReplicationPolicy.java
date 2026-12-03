@@ -15,6 +15,11 @@ import java.util.List;
 public interface ReplicationPolicy {
 
     /**
+     * Returns the destination node ID served by this policy.
+     */
+    String destinationNodeId();
+
+    /**
      * Selects the contiguous prefix of {@code candidates} starting at {@code afterSeq + 1} that is
      * eligible to be sent at {@code now}.
      *

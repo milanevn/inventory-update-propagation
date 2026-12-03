@@ -29,26 +29,12 @@ class ImmediateReplicationPolicyTest {
         assertEquals(List.of(11L), batch.stream().map(EventEnvelope::seq).toList());
     }
 
-    @Test void selectsExactly100ContiguousEvents() {
-        List<EventEnvelope> batch = policy.selectBatch(0, eventsFromSeq(1, 100), NOW);
+    @Test void selectsAllContiguousCandidatesWithoutPolicyBatchLimit() {
+        List<CommittedEvent> candidates = eventsFromSeq(1, 5);
 
-        assertEquals(100, batch.size());
-        assertEquals(1L, batch.getFirst().seq());
-        assertEquals(100L, batch.getLast().seq());
-    }
+        List<EventEnvelope> batch = policy.selectBatch(0, candidates, NOW);
 
-    @Test void selectsUpTo100ContiguousEventsInAscendingSeqOrder() {
-        List<CommittedEvent> candidates = eventsFromSeq(1, 150);
-
-        List<EventEnvelope> firstBatch = policy.selectBatch(0, candidates, NOW);
-        assertEquals(100, firstBatch.size());
-        assertEquals(1L, firstBatch.getFirst().seq());
-        assertEquals(100L, firstBatch.getLast().seq());
-
-        List<EventEnvelope> secondBatch = policy.selectBatch(100, candidates.subList(100, candidates.size()), NOW);
-        assertEquals(50, secondBatch.size());
-        assertEquals(101L, secondBatch.getFirst().seq());
-        assertEquals(150L, secondBatch.getLast().seq());
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L), batch.stream().map(EventEnvelope::seq).toList());
     }
 
     @Test void neverSkipsEventWhenFirstCandidateDoesNotFollowCursor() {
