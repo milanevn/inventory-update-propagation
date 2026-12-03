@@ -114,7 +114,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 
 1. CLI tìm primary (gọi `GetStatus` các node, chọn node `PRIMARY` có epoch cao nhất) và gửi `ExecuteCommand` kèm `request_id`. Có hai node `PRIMARY` cùng epoch cao nhất thì CLI báo lỗi và không gửi gì. Lỗi `UNAVAILABLE` hoặc `DEADLINE_EXCEEDED` thì CLI tìm lại primary và gửi lại với cùng `request_id`, tối đa 3 lần (chờ 500 ms, rồi 1 giây); lệnh đã commit được trả lại kết quả cũ (bước 3 của "Ghi tại primary").
 2. Primary ghi dữ liệu và sự kiện (`operation_log`) trong một transaction, rồi trả kết quả cho client. Client không chờ replica.
-3. Worker của từng đích lấy policy theo đích từ `ReplicationPolicyRegistry`. Với policy tìm được, worker gọi `ReplicationPolicy.selectBatch(afterSeq, candidates, now)` bằng con trỏ đã ACK, danh sách sự kiện ứng viên và thời gian từ `Clock`; policy trả phần đầu liên tục đủ điều kiện. Đích không có chính sách thì worker không gửi.
+3. Worker gửi sự kiện cho S2 ngay sau commit, cho S3 khi các sự kiện đến hạn. Worker tra cứu policy tương ứng với từng đích thông qua `ReplicationPolicyRegistry`. Nếu tìm thấy policy, worker gọi `ReplicationPolicy.selectBatch(afterSeq, candidates, now)` bằng con trỏ đã ACK, danh sách sự kiện ứng viên và thời gian từ `Clock` để lấy danh sách sự kiện cần gửi; nếu đích không có chính sách thì worker không gửi.
 4. S2 áp dụng sự kiện vào dữ liệu và `operation_log` của mình, rồi trả ACK.
 5. Khi sau con trỏ của S4 có đủ n sự kiện nghiệp vụ, worker của S2 gửi cả lô cho S4.
 

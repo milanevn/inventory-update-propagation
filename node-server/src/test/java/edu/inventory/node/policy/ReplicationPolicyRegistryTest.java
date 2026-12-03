@@ -57,7 +57,7 @@ class ReplicationPolicyRegistryTest {
             }
 
             @Override
-            public List<EventEnvelope> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
+            public List<CommittedEvent> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
                 return List.of();
             }
         };

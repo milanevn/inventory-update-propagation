@@ -24,23 +24,24 @@ class ImmediateReplicationPolicyTest {
     }
 
     @Test void selectsSingleContiguousEventImmediately() {
-        List<EventEnvelope> batch = policy.selectBatch(10, List.of(event(11)), NOW);
+        List<CommittedEvent> batch = policy.selectBatch(10, List.of(event(11)), NOW);
 
-        assertEquals(List.of(11L), batch.stream().map(EventEnvelope::seq).toList());
+        assertEquals(List.of(11L), batch.stream().map(candidate -> candidate.envelope().seq()).toList());
     }
 
     @Test void selectsAllContiguousCandidatesWithoutPolicyBatchLimit() {
         List<CommittedEvent> candidates = eventsFromSeq(1, 5);
 
-        List<EventEnvelope> batch = policy.selectBatch(0, candidates, NOW);
+        List<CommittedEvent> batch = policy.selectBatch(0, candidates, NOW);
 
-        assertEquals(List.of(1L, 2L, 3L, 4L, 5L), batch.stream().map(EventEnvelope::seq).toList());
+        assertEquals(candidates, batch);
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L), batch.stream().map(candidate -> candidate.envelope().seq()).toList());
     }
 
     @Test void neverSkipsEventWhenFirstCandidateDoesNotFollowCursor() {
         List<CommittedEvent> candidates = List.of(event(12), event(13));
 
-        List<EventEnvelope> batch = policy.selectBatch(10, candidates, NOW);
+        List<CommittedEvent> batch = policy.selectBatch(10, candidates, NOW);
 
         assertTrue(batch.isEmpty());
     }
@@ -48,7 +49,7 @@ class ImmediateReplicationPolicyTest {
     @Test void doesNotReturnCandidatesAtOrBeforeDestinationCursor() {
         List<CommittedEvent> candidates = List.of(event(9), event(10), event(11));
 
-        List<EventEnvelope> batch = policy.selectBatch(10, candidates, NOW);
+        List<CommittedEvent> batch = policy.selectBatch(10, candidates, NOW);
 
         assertTrue(batch.isEmpty());
     }
@@ -56,25 +57,25 @@ class ImmediateReplicationPolicyTest {
     @Test void stopsBeforeAnySequenceGapToAvoidCreatingHoles() {
         List<CommittedEvent> candidates = List.of(event(11), event(12), event(14), event(15));
 
-        List<EventEnvelope> batch = policy.selectBatch(10, candidates, NOW);
+        List<CommittedEvent> batch = policy.selectBatch(10, candidates, NOW);
 
-        assertEquals(List.of(11L, 12L), batch.stream().map(EventEnvelope::seq).toList());
+        assertEquals(List.of(11L, 12L), batch.stream().map(candidate -> candidate.envelope().seq()).toList());
     }
 
     @Test void stopsAtFirstOutOfOrderCandidateWithoutSortingOrSkipping() {
         List<CommittedEvent> candidates = List.of(event(11), event(13), event(12));
 
-        List<EventEnvelope> batch = policy.selectBatch(10, candidates, NOW);
+        List<CommittedEvent> batch = policy.selectBatch(10, candidates, NOW);
 
-        assertEquals(List.of(11L), batch.stream().map(EventEnvelope::seq).toList());
+        assertEquals(List.of(11L), batch.stream().map(candidate -> candidate.envelope().seq()).toList());
     }
 
     @Test void immediatePolicySelectsEventsRegardlessOfNow() {
         List<CommittedEvent> candidates = List.of(event(1), event(2));
 
-        List<EventEnvelope> batch = policy.selectBatch(0, candidates, Instant.MIN);
+        List<CommittedEvent> batch = policy.selectBatch(0, candidates, Instant.MIN);
 
-        assertEquals(List.of(1L, 2L), batch.stream().map(EventEnvelope::seq).toList());
+        assertEquals(List.of(1L, 2L), batch.stream().map(candidate -> candidate.envelope().seq()).toList());
     }
 
     @Test void rejectsInvalidArguments() {

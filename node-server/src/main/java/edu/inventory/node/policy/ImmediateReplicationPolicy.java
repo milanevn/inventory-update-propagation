@@ -1,6 +1,5 @@
 package edu.inventory.node.policy;
 
-import edu.inventory.domain.EventEnvelope;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -25,7 +24,7 @@ public class ImmediateReplicationPolicy implements ReplicationPolicy {
     }
 
     @Override
-    public List<EventEnvelope> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
+    public List<CommittedEvent> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
         if (afterSeq < 0) {
             throw new IllegalArgumentException("afterSeq must be >= 0: " + afterSeq);
         }
@@ -35,17 +34,17 @@ public class ImmediateReplicationPolicy implements ReplicationPolicy {
             return List.of();
         }
 
-        List<EventEnvelope> selected = new ArrayList<>(candidates.size());
+        List<CommittedEvent> selected = new ArrayList<>(candidates.size());
         long expectedSeq = afterSeq + 1;
         for (CommittedEvent candidate : candidates) {
             if (candidate == null) {
                 throw new IllegalArgumentException("candidate must not be null");
             }
-            EventEnvelope event = candidate.envelope();
-            if (event.seq() != expectedSeq) {
+            long seq = candidate.envelope().seq();
+            if (seq != expectedSeq) {
                 break;
             }
-            selected.add(event);
+            selected.add(candidate);
             expectedSeq++;
         }
         return List.copyOf(selected);
