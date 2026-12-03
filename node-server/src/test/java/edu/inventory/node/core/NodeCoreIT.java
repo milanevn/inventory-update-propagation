@@ -251,11 +251,26 @@ class NodeCoreIT extends AbstractNodeIT {
                 () -> tx.executeWithoutResult(status -> nodeState.promoteToPrimary(2)));
     }
 
-    @Test
-    void writeMethodsRequireTheCallersTransaction() {
+    @Test void advanceEpochOnlyMovesForwardAndMarkQuarantinedUpdatesStatus() {
+        tx.executeWithoutResult(status -> {
+            nodeState.lockForWrite();
+            nodeState.advanceEpoch(3);
+            nodeState.advanceEpoch(2);
+            nodeState.markQuarantined();
+        });
+
+        NodeState state = nodeState.read();
+        assertEquals(3, state.epoch());
+        assertEquals("QUARANTINED", state.status());
+    }
+
+    @Test void writeMethodsRequireTheCallersTransaction() {
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.lockForWrite());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.issueNextSeq());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.markApplied(1));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.promoteToPrimary(2));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.advanceEpoch(2));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.markQuarantined());
         assertThrows(IllegalTransactionStateException.class,
                 () -> operationLog.append(event(1, EventType.STOCK_IN, UUID.randomUUID()), COMMITTED_AT));
         assertEquals(0, nodeState.read().lastAppliedSeq());

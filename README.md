@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện mới chạy được `NodeService.GetStatus` và phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện); các RPC còn lại trả `UNIMPLEMENTED`.
+**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, `NodeService.Promote`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện) và `InventoryService` tại từng node: `ExecuteCommand` ghi tại primary (dữ liệu, `operation_log` và kết quả request trong một transaction), `GetInventory`, `ListInventory` ở mọi node; `ReplicationService.ApplyEvents` (replica nhận và áp dụng lô sự kiện). Chưa có worker gửi nên chưa lan truyền giữa các node; các RPC còn lại trả `UNIMPLEMENTED`.
 
 ## Yêu cầu
 
@@ -56,11 +56,28 @@ Dừng cụm: `.\scripts\stop-local.ps1`, rồi `.\scripts\local-pg.ps1 stop`.
 
 ## Sử dụng
 
-S1..S4 lắng nghe gRPC trên cổng 9101..9104; S1 là primary mặc định. Client dòng lệnh in trạng thái (`GetStatus`) của từng node được chỉ định:
+S1..S4 lắng nghe gRPC trên cổng 9101..9104; S1 là primary mặc định. Mọi thao tác dùng client dòng lệnh (sau khi build):
 
 ```powershell
-java -jar cli-client/target/cli-client.jar localhost:9101 localhost:9102
+$cli = 'cli-client/target/cli-client.jar'
+java -jar $cli --help                          # liệt kê các lệnh
+java -jar $cli status                          # trạng thái S1..S4 và độ trễ so với primary
+java -jar $cli create P-01 "But bi" hop        # tạo sản phẩm
+java -jar $cli stock-in P-01 10                # nhập kho
+java -jar $cli stock-out P-01 3                # xuất kho
+java -jar $cli inventory P-01                  # tồn kho của P-01 trên từng node
+java -jar $cli inventory --node S3             # toàn bộ tồn kho trên S3
+java -jar $cli set-delay 10                    # delaySeconds của tuyến S3
+java -jar $cli set-batch 5                     # batchSize của tuyến S4
+java -jar $cli promote                         # đưa node mới nhất lên primary khi primary đã sập
 ```
+
+- Lệnh ghi (`create`, `stock-in`, `stock-out`, `set-delay`, `set-batch`) tự tìm primary qua `GetStatus` và tự sinh `request_id`, in ra trước khi gửi. Khi node không trả lời hoặc hết thời gian chờ, CLI gửi lại với cùng `request_id` tối đa 3 lần. Muốn tự gửi lại một lệnh, thêm `--request-id <uuid>` đã in ra.
+- Hai node cùng là `PRIMARY` trong cùng epoch: CLI báo lỗi và không gửi lệnh ghi.
+- Địa chỉ node lấy từ `PEER_S1` … `PEER_S4` (mặc định `localhost:9101` … `localhost:9104`). `status` nhận thêm danh sách `host:port` nếu muốn hỏi node khác.
+- Mã thoát: `0` thành công, `1` lỗi (kể cả khi có node không trả lời), `2` sai cú pháp.
+
+Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory`, `promote` đã chạy với server; `set-delay`, `set-batch` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy` được cài (xem "Tình trạng triển khai").
 
 Cổng, biến môi trường, quản lý cụm, triển khai trên 4 máy và quy trình xử lý sự cố: [docs/van-hanh.md](docs/van-hanh.md).
 

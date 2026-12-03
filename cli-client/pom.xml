@@ -7,11 +7,11 @@
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
   </dependencies>
   <build>
-    <!-- Stable jar name for scripts and docs: java -jar cli-client/target/cli-client.jar localhost:9101 -->
+    <!-- Stable jar name for scripts and docs: java -jar cli-client/target/cli-client.jar status -->
     <finalName>cli-client</finalName>
     <plugins>
     <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId><version>${spring-boot.version}</version>
-      <configuration><mainClass>edu.inventory.cli.NodeStatusCli</mainClass></configuration>
+      <configuration><mainClass>edu.inventory.cli.InventoryCli</mainClass></configuration>
       <executions><execution><goals><goal>repackage</goal></goals></execution></executions>
     </plugin>
   </plugins></build>

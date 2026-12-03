@@ -56,6 +56,8 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `PEER_S1` … `PEER_S4` | Địa chỉ `host:port` của các node | `localhost:9101` … `localhost:9104` |
 | `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế, quyết định 7). Chưa được kiểm tra: xác thực chưa được triển khai | — |
 
+CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node.
+
 `local-pg.ps1` dùng thêm `PG_BIN`, `INVENTORY_PG_DATA` (thư mục dữ liệu) và `DB_PASSWORD`.
 
 Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB_USER`, `TEST_DB_PASSWORD`; mặc định trỏ tới instance TEST (`localhost:5549`, database và tài khoản `inventory`, mật khẩu như mặc định của `DB_PASSWORD`). Nếu đặt `DB_PASSWORD` khác khi chạy `local-pg.ps1 init` thì đặt `TEST_DB_PASSWORD` cùng giá trị.
@@ -70,7 +72,7 @@ Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB
 | `run-local.ps1 [-Node Sx] [-NoWait]` | Chạy node ở nền, chờ tới khi log có `Started InventoryNodeApplication` (script in là `READY`; chưa hỏi `GetStatus`, kiểm tra trạng thái thật bằng `cluster-status.ps1`); node không lên được thì in nguyên nhân và trả mã lỗi 1 |
 | `stop-local.ps1 [-Node Sx]` | Dừng node. Trên Windows tương đương crash: shutdown hook không chạy |
 | `run-node.ps1 -Id Sx` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát |
-| `cluster-status.ps1 [host:port …]` | Gọi `GetStatus`; mặc định hỏi 4 node cục bộ |
+| `cluster-status.ps1 [host:port …]` | Chạy lệnh `status` của CLI (`GetStatus`); mặc định hỏi 4 node cục bộ |
 
 Các script chạy node đặt sẵn tùy chọn JVM khởi động nhanh (quyết định 8 trong [thiet-ke.md](thiet-ke.md#7-quyết-định-kỹ-thuật)).
 
@@ -99,24 +101,19 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
 ## 6. Quy trình xử lý sự cố
 
-Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Lệnh cụ thể được bổ sung vào từng quy trình cùng Pull Request triển khai tính năng tương ứng.
+Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `Promote` (chưa có worker gửi nên chưa lan truyền giữa các node); `cli set-delay`, `cli set-batch` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy` được cài.
+
+| Việc | Lệnh |
+|---|---|
+| Trạng thái, vai trò, epoch, `seq` và độ trễ của từng node | `cli status` |
+| Tồn kho trên từng node (so dữ liệu giữa các node) | `cli inventory [<mã sản phẩm>]`, một node: thêm `--node S3` |
+| Gửi lại một lệnh ghi chưa rõ kết quả | Chạy lại đúng lệnh đó, thêm `--request-id <uuid>` đã in ra |
 
 ### 6.1. S1 sập
 
-1. Kiểm tra trạng thái cụm để xác nhận S1 không còn trả lời (`UNAVAILABLE`) và chọn ứng viên đang `status=READY` có `(epoch, applied)` cao nhất (bằng nhau thì ưu tiên `S2`, rồi `S3`, rồi `S4`):
-
-   ```powershell
-   .\scripts\cluster-status.ps1
-   ```
-
-2. Gọi `NodeService.Promote` tới node ứng viên đã chọn với `expected_epoch` đọc được ở bước 1 (ví dụ `expected_epoch = 1`; lệnh CLI `promote` được bổ sung ở nhánh CLI của TV5-01).
-3. Kiểm tra lại sau promote:
-
-   ```powershell
-   .\scripts\cluster-status.ps1
-   ```
-
-   Kết quả đạt khi ứng viên chuyển sang `role=PRIMARY`, `epoch` mới khớp `epoch mod 4` (`S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START` (chi tiết: [Promote](thiet-ke.md#promote)).
+1. `cli status` (hoặc `.\scripts\cluster-status.ps1`): xác nhận S1 không còn trả lời (`UNAVAILABLE`) và xem ứng viên `READY` có `(epoch, applied)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4).
+2. `cli promote`. CLI từ chối nếu vẫn còn node `PRIMARY` trả lời `GetStatus`. Nếu không, CLI chọn ứng viên, in lý do chọn, gửi `NodeService.Promote` kèm `expected_epoch`, rồi in primary mới, epoch mới (`epoch mod 4` theo node: `S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)).
+3. Kiểm tra lại bằng `cli status` (hoặc `.\scripts\cluster-status.ps1`): ứng viên chuyển sang `role=PRIMARY` ở epoch mới và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START`. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
 
 ### 6.2. S1 và S2 cùng sập
 
@@ -132,7 +129,7 @@ Node bị cách ly khi kiểm tra bất biến thất bại; phục hồi bằng
 
 ### 6.5. Đổi `delaySeconds` hoặc `batchSize` khi đang chạy
 
-Gửi yêu cầu đổi chính sách tới primary; giá trị mới áp dụng cho sự kiện mới và từ lô kế tiếp (thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền)).
+`cli set-delay <0..3600>` hoặc `cli set-batch <1..100>`; CLI gửi tới primary. Giá trị mới áp dụng cho sự kiện mới và từ lô kế tiếp (thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền)).
 
 ## 7. Lỗi thường gặp
 

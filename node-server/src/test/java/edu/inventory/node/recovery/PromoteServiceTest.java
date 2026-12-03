@@ -5,15 +5,17 @@ import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventApplier;
 import edu.inventory.node.core.EventCodec;
+import edu.inventory.node.core.EventsCommitted;
 import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.NodeUnavailableException;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
-import edu.inventory.node.recovery.PromoteService.NodeUnavailableException;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
 import edu.inventory.node.recovery.PromoteService.PromoteResult;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -60,13 +62,14 @@ class PromoteServiceTest {
         when(repo.issueNextSeq()).thenReturn(new IssuedSeq(3, 11));
 
         EventApplier applier = mock(EventApplier.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         PeerStatusClient peers = id -> switch (id) {
             case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 2, 0, 10, "READY"));
             default -> Optional.empty();
         };
         PromoteService service = new PromoteService(
                 new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), applier,
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), publisher);
 
         PromoteResult result = service.promote(1);
 
@@ -75,6 +78,7 @@ class PromoteServiceTest {
         ArgumentCaptor<EventEnvelope> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
         verify(applier).apply(eventCaptor.capture(), eq(NOW));
         assertEquals("{\"primaryNodeId\":\"S3\",\"s4SourceNodeId\":\"S2\"}", eventCaptor.getValue().payloadJson());
+        verify(publisher).publishEvent(new EventsCommitted(11));
     }
 
     @Test void fallsBackToPromotedPrimaryAsS4SourceWhenS2IsDownOrNotReady() {
@@ -94,7 +98,7 @@ class PromoteServiceTest {
                 : Optional.empty();
         PromoteService service = new PromoteService(
                 new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class));
 
         assertThrows(PromotePreconditionException.class, () -> service.promote(1));
         verify(repo, never()).promoteToPrimary(any(Long.class));
@@ -111,7 +115,7 @@ class PromoteServiceTest {
                 : Optional.empty();
         PromoteService service = new PromoteService(
                 new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), mock(EventApplier.class),
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class));
 
         PromoteResult result = service.promote(2);
 
@@ -123,7 +127,8 @@ class PromoteServiceTest {
         when(repo.read()).thenReturn(new NodeState("REPLICA", 1, 0, 5, "QUARANTINED"));
         PromoteService service = new PromoteService(
                 new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
-                id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+                id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
+                mock(ApplicationEventPublisher.class));
 
         assertThrows(NodeUnavailableException.class, () -> service.promote(1));
     }

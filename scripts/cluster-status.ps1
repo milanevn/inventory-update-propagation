@@ -13,5 +13,5 @@ if (-not (Test-Path $jar)) { throw "Missing $jar. Build first: .\mvnw.cmd -B -nt
 $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
 # @(...) matters: a single target must stay an array, otherwise splatting a string passes one char per argument.
 $targets = @(if ($args.Count -gt 0) { $args } else { 'localhost:9101', 'localhost:9102', 'localhost:9103', 'localhost:9104' })
-& $java -jar $jar @targets
+& $java -jar $jar status @targets
 exit $LASTEXITCODE

@@ -6,12 +6,15 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventApplier;
 import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.EventPayload.EpochStarted;
+import edu.inventory.node.core.EventsCommitted;
 import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.NodeUnavailableException;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -41,10 +44,11 @@ public class PromoteService {
     private final PeerStatusClient peerStatusClient;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final ApplicationEventPublisher publisher;
 
     public PromoteService(NodeProperties properties, NodeStateRepository nodeState, EventCodec codec,
                           EventApplier applier, PeerStatusClient peerStatusClient,
-                          TransactionTemplate tx, Clock clock) {
+                          TransactionTemplate tx, Clock clock, ApplicationEventPublisher publisher) {
         this.properties = properties;
         this.nodeState = nodeState;
         this.codec = codec;
@@ -52,6 +56,7 @@ public class PromoteService {
         this.peerStatusClient = peerStatusClient;
         this.tx = tx;
         this.clock = clock;
+        this.publisher = publisher;
     }
 
     /**
@@ -90,6 +95,7 @@ public class PromoteService {
             EventEnvelope epochStart = codec.envelope(UUID.randomUUID(), issued.epoch(), issued.seq(), null,
                     new EpochStarted(properties.id(), s4SourceNodeId));
             applier.apply(epochStart, clock.instant());
+            publisher.publishEvent(new EventsCommitted(issued.seq()));
             return new PromoteResult(properties.id(), issued.epoch(), issued.seq(), s4SourceNodeId);
         });
 
@@ -125,12 +131,7 @@ public class PromoteService {
     }
 
     private static void ensureCandidateEligible(NodeState state, long expectedEpoch) {
-        if ("QUARANTINED".equals(state.status()) || "RESTORING".equals(state.status())) {
-            throw new NodeUnavailableException("Node is " + state.status() + " and cannot be promoted");
-        }
-        if (!"READY".equals(state.status())) {
-            throw new PromotePreconditionException("Node status is not READY: " + state.status());
-        }
+        NodeUnavailableException.requireReady(state.status());
         if (!"REPLICA".equals(state.role())) {
             throw new PromotePreconditionException("Node is not a REPLICA (role=" + state.role() + ")");
         }
@@ -169,12 +170,6 @@ public class PromoteService {
 
     public static final class PromotePreconditionException extends RuntimeException {
         public PromotePreconditionException(String message) {
-            super(message);
-        }
-    }
-
-    public static final class NodeUnavailableException extends RuntimeException {
-        public NodeUnavailableException(String message) {
             super(message);
         }
     }

@@ -62,6 +62,18 @@ class NodeStatusCliTest {
                 NodeStatusCli.formatLine(s2, primary));
     }
 
+    @Test void showsNoLagWhenTwoNodesArePrimaryInTheSameEpoch() {
+        TargetStatus s1 = TargetStatus.success("localhost:9101", reply("S1", "PRIMARY", 2, 12, 12, "READY"));
+        TargetStatus s2 = TargetStatus.success("localhost:9102", reply("S2", "PRIMARY", 2, 11, 11, "READY"));
+        TargetStatus s3 = TargetStatus.success("localhost:9103", reply("S3", "REPLICA", 2, 0, 10, "READY"));
+
+        Optional<NodeStatusReply> primary = NodeStatusCli.selectPrimary(List.of(s1, s2, s3));
+
+        assertTrue(primary.isEmpty());
+        assertEquals("localhost:9103 -> node=S3 role=REPLICA epoch=2 issued=0 applied=10 lag=n/a status=READY",
+                NodeStatusCli.formatLine(s3, primary));
+    }
+
     @Test void returnsFailureInsteadOfThrowingOnInvalidTarget() throws InterruptedException {
         TargetStatus invalid = NodeStatusCli.fetchStatus("");
 
