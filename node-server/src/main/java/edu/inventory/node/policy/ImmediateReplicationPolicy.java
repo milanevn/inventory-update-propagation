@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immediate propagation policy for routes that use immediate delivery (docs/thiet-ke.md, section 4).
@@ -19,8 +20,8 @@ import java.util.Objects;
 public class ImmediateReplicationPolicy implements ReplicationPolicy {
 
     @Override
-    public String destinationNodeId() {
-        return "S2";
+    public Set<String> destinationNodeIds() {
+        return Set.of("S1", "S2");
     }
 
     @Override

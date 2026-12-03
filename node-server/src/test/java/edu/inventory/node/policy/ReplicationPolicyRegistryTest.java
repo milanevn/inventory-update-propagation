@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,11 +13,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReplicationPolicyRegistryTest {
 
-    @Test void returnsImmediatePolicyForS2() {
+    @Test void returnsImmediatePolicyForS1AndS2() {
         ImmediateReplicationPolicy immediatePolicy = new ImmediateReplicationPolicy();
         ReplicationPolicyRegistry registry = new ReplicationPolicyRegistry(List.of(immediatePolicy));
 
+        assertSame(immediatePolicy, registry.getPolicyForDestination("S1").orElseThrow());
         assertSame(immediatePolicy, registry.getPolicyForDestination("S2").orElseThrow());
+    }
+
+    @Test void normalizesDestinationIdsWhenRegisteringAndLookingUp() {
+        ReplicationPolicy policy = policyFor(" s2 ");
+        ReplicationPolicyRegistry registry = new ReplicationPolicyRegistry(List.of(policy));
+
+        assertSame(policy, registry.getPolicyForDestination("S2").orElseThrow());
+        assertSame(policy, registry.getPolicyForDestination("s2").orElseThrow());
+        assertSame(policy, registry.getPolicyForDestination(" s2 ").orElseThrow());
     }
 
     @Test void returnsEmptyWhenS3OrS4PolicyIsNotRegistered() {
@@ -41,8 +52,8 @@ class ReplicationPolicyRegistryTest {
     private static ReplicationPolicy policyFor(String destinationNodeId) {
         return new ReplicationPolicy() {
             @Override
-            public String destinationNodeId() {
-                return destinationNodeId;
+            public Set<String> destinationNodeIds() {
+                return Set.of(destinationNodeId);
             }
 
             @Override

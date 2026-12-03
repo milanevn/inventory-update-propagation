@@ -4,6 +4,7 @@ import edu.inventory.domain.EventEnvelope;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Propagation policy for a single replication route.
@@ -14,10 +15,8 @@ import java.util.List;
  */
 public interface ReplicationPolicy {
 
-    /**
-     * Returns the destination node ID served by this policy.
-     */
-    String destinationNodeId();
+    /** Returns the destination node IDs served by this policy. */
+    Set<String> destinationNodeIds();
 
     /**
      * Selects the contiguous prefix of {@code candidates} starting at {@code afterSeq + 1} that is
