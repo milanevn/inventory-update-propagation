@@ -103,7 +103,20 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.1. S1 sập
 
-Xác nhận S1 không còn trả lời, rồi chạy `promote` để đưa node mới nhất trong S2, S3, S4 lên làm primary (thiết kế: [Promote](thiet-ke.md#promote)).
+1. Kiểm tra trạng thái cụm để xác nhận S1 không còn trả lời (`UNAVAILABLE`) và chọn ứng viên đang `status=READY` có `(epoch, applied)` cao nhất (bằng nhau thì ưu tiên `S2`, rồi `S3`, rồi `S4`):
+
+   ```powershell
+   .\scripts\cluster-status.ps1
+   ```
+
+2. Gọi `NodeService.Promote` tới node ứng viên đã chọn với `expected_epoch` đọc được ở bước 1 (ví dụ `expected_epoch = 1`; lệnh CLI `promote` được bổ sung ở nhánh CLI của TV5-01).
+3. Kiểm tra lại sau promote:
+
+   ```powershell
+   .\scripts\cluster-status.ps1
+   ```
+
+   Kết quả đạt khi ứng viên chuyển sang `role=PRIMARY`, `epoch` mới khớp `epoch mod 4` (`S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START` (chi tiết: [Promote](thiet-ke.md#promote)).
 
 ### 6.2. S1 và S2 cùng sập
 

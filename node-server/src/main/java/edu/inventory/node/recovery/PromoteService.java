@@ -1,0 +1,181 @@
+package edu.inventory.node.recovery;
+
+import edu.inventory.domain.EventEnvelope;
+import edu.inventory.node.config.ClusterProperties;
+import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.core.EventApplier;
+import edu.inventory.node.core.EventCodec;
+import edu.inventory.node.core.EventPayload.EpochStarted;
+import edu.inventory.node.core.IssuedSeq;
+import edu.inventory.node.core.NodeState;
+import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Clock;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/**
+ * Manual promote of a {@code READY} replica to {@code PRIMARY} with per-node epochs
+ * ({@code epoch mod 4 == node ordinal}, docs/thiet-ke.md section 6 "Promote").
+ */
+@Service
+public class PromoteService {
+    private static final Logger log = LoggerFactory.getLogger(PromoteService.class);
+
+    private final NodeProperties properties;
+    private final NodeStateRepository nodeState;
+    private final EventCodec codec;
+    private final EventApplier applier;
+    private final PeerStatusClient peerStatusClient;
+    private final TransactionTemplate tx;
+    private final Clock clock;
+
+    public PromoteService(NodeProperties properties, NodeStateRepository nodeState, EventCodec codec,
+                          EventApplier applier, PeerStatusClient peerStatusClient,
+                          TransactionTemplate tx, Clock clock) {
+        this.properties = properties;
+        this.nodeState = nodeState;
+        this.codec = codec;
+        this.applier = applier;
+        this.peerStatusClient = peerStatusClient;
+        this.tx = tx;
+        this.clock = clock;
+    }
+
+    /**
+     * Promotes this node if it is a {@code READY} {@code REPLICA} at {@code expectedEpoch} and no active
+     * {@code PRIMARY} of the current or a higher epoch is reachable.
+     */
+    public PromoteResult promote(long expectedEpoch) {
+        int targetMod = epochRemainderFor(properties.id());
+        NodeState initial = nodeState.read();
+        ensureCandidateEligible(initial, expectedEpoch);
+
+        Map<String, PeerStatus> reachablePeers = fetchReachablePeers();
+        for (PeerStatus peer : reachablePeers.values()) {
+            if ("PRIMARY".equals(peer.role()) && peer.epoch() >= initial.epoch()) {
+                throw new PromotePreconditionException("Active primary " + peer.nodeId()
+                        + " at epoch " + peer.epoch() + " is still reachable");
+            }
+        }
+
+        long maxKnownEpoch = initial.epoch();
+        for (PeerStatus peer : reachablePeers.values()) {
+            maxKnownEpoch = Math.max(maxKnownEpoch, peer.epoch());
+        }
+        long newEpoch = nextEpochForNode(maxKnownEpoch, targetMod);
+        String s4SourceNodeId = selectS4Source(properties.id(), reachablePeers);
+
+        PromoteResult result = tx.execute(status -> {
+            NodeState locked = nodeState.lockForWrite();
+            ensureCandidateEligible(locked, expectedEpoch);
+            if (newEpoch <= locked.epoch()) {
+                throw new PromotePreconditionException("Computed epoch " + newEpoch
+                        + " is no longer greater than current epoch " + locked.epoch());
+            }
+            nodeState.promoteToPrimary(newEpoch);
+            IssuedSeq issued = nodeState.issueNextSeq();
+            EventEnvelope epochStart = codec.envelope(UUID.randomUUID(), issued.epoch(), issued.seq(), null,
+                    new EpochStarted(properties.id(), s4SourceNodeId));
+            applier.apply(epochStart, clock.instant());
+            return new PromoteResult(properties.id(), issued.epoch(), issued.seq(), s4SourceNodeId);
+        });
+
+        log.info("promoted node={} epoch={} start_seq={} s4_source={}",
+                result.nodeId(), result.newEpoch(), result.startSeq(), result.s4SourceNodeId());
+        return result;
+    }
+
+    static long nextEpochForNode(long maxKnownEpoch, int targetMod) {
+        long candidate = maxKnownEpoch + 1;
+        long delta = (targetMod - (candidate % 4) + 4) % 4;
+        return candidate + delta;
+    }
+
+    static int epochRemainderFor(String nodeId) {
+        return switch (nodeId) {
+            case "S1" -> 1;
+            case "S2" -> 2;
+            case "S3" -> 3;
+            case "S4" -> 0;
+            default -> throw new PromotePreconditionException("Unsupported node id for promote: " + nodeId);
+        };
+    }
+
+    static String selectS4Source(String promotedNodeId, Map<String, PeerStatus> reachablePeers) {
+        if ("S2".equals(promotedNodeId)) return "S2";
+        if ("S4".equals(promotedNodeId)) return "S4";
+        PeerStatus s2 = reachablePeers.get("S2");
+        if (s2 != null && "READY".equals(s2.status())) {
+            return "S2";
+        }
+        return promotedNodeId;
+    }
+
+    private static void ensureCandidateEligible(NodeState state, long expectedEpoch) {
+        if ("QUARANTINED".equals(state.status()) || "RESTORING".equals(state.status())) {
+            throw new NodeUnavailableException("Node is " + state.status() + " and cannot be promoted");
+        }
+        if (!"READY".equals(state.status())) {
+            throw new PromotePreconditionException("Node status is not READY: " + state.status());
+        }
+        if (!"REPLICA".equals(state.role())) {
+            throw new PromotePreconditionException("Node is not a REPLICA (role=" + state.role() + ")");
+        }
+        if (state.epoch() != expectedEpoch) {
+            throw new PromotePreconditionException(
+                    "expected_epoch " + expectedEpoch + " does not match node epoch " + state.epoch());
+        }
+    }
+
+    private Map<String, PeerStatus> fetchReachablePeers() {
+        List<String> peerIds = ClusterProperties.CLUSTER_NODE_IDS.stream()
+                .filter(id -> !id.equals(properties.id()))
+                .toList();
+        Map<String, Future<Optional<PeerStatus>>> futures = new LinkedHashMap<>();
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (String peerId : peerIds) {
+                futures.put(peerId, executor.submit(() -> peerStatusClient.fetchStatus(peerId)));
+            }
+            Map<String, PeerStatus> reachable = new LinkedHashMap<>();
+            for (var entry : futures.entrySet()) {
+                try {
+                    entry.getValue().get().ifPresent(peer -> reachable.put(entry.getKey(), peer));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    log.warn("Interrupted while querying peer {} during promote", entry.getKey());
+                } catch (ExecutionException e) {
+                    log.warn("Failed querying peer {} during promote: {}", entry.getKey(), e.getCause().getMessage());
+                }
+            }
+            return reachable;
+        }
+    }
+
+    public record PromoteResult(String nodeId, long newEpoch, long startSeq, String s4SourceNodeId) {
+    }
+
+    public static final class PromotePreconditionException extends RuntimeException {
+        public PromotePreconditionException(String message) {
+            super(message);
+        }
+    }
+
+    public static final class NodeUnavailableException extends RuntimeException {
+        public NodeUnavailableException(String message) {
+            super(message);
+        }
+    }
+}

@@ -1,0 +1,144 @@
+package edu.inventory.node.recovery;
+
+import edu.inventory.domain.EventEnvelope;
+import edu.inventory.node.config.ClusterProperties;
+import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.core.EventApplier;
+import edu.inventory.node.core.EventCodec;
+import edu.inventory.node.core.IssuedSeq;
+import edu.inventory.node.core.NodeState;
+import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
+import edu.inventory.node.recovery.PromoteService.NodeUnavailableException;
+import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
+import edu.inventory.node.recovery.PromoteService.PromoteResult;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Unit tests for {@link PromoteService}: per-node epoch allocation (T24), safety checks and S4 routing. */
+class PromoteServiceTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-01T08:00:00Z");
+
+    @Test void assignsUniqueDisjointEpochPerNodeRemainder() {
+        assertEquals(5L, PromoteService.nextEpochForNode(1, PromoteService.epochRemainderFor("S1")));
+        assertEquals(2L, PromoteService.nextEpochForNode(1, PromoteService.epochRemainderFor("S2")));
+        assertEquals(3L, PromoteService.nextEpochForNode(1, PromoteService.epochRemainderFor("S3")));
+        assertEquals(4L, PromoteService.nextEpochForNode(1, PromoteService.epochRemainderFor("S4")));
+
+        // T24: S2 got epoch 2 while S3 only knew epoch 1 -> S3 still gets epoch 3 (> 1, 3 % 4 == 3), never 2
+        assertEquals(3L, PromoteService.nextEpochForNode(1, PromoteService.epochRemainderFor("S3")));
+        // Next promote of S2 after seeing epoch 3 -> 6 (6 % 4 == 2)
+        assertEquals(6L, PromoteService.nextEpochForNode(3, PromoteService.epochRemainderFor("S2")));
+        // Next promote of S4 after seeing epoch 4 -> 8 (8 % 4 == 0)
+        assertEquals(8L, PromoteService.nextEpochForNode(4, PromoteService.epochRemainderFor("S4")));
+    }
+
+    @Test void promotesUsingHighestEpochKnownFromPeersAndSelectsS4Source() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 1, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        when(repo.lockForWrite()).thenReturn(initial);
+        when(repo.issueNextSeq()).thenReturn(new IssuedSeq(3, 11));
+
+        EventApplier applier = mock(EventApplier.class);
+        PeerStatusClient peers = id -> switch (id) {
+            case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 2, 0, 10, "READY"));
+            default -> Optional.empty();
+        };
+        PromoteService service = new PromoteService(
+                new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), applier,
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        PromoteResult result = service.promote(1);
+
+        assertEquals(new PromoteResult("S3", 3, 11, "S2"), result);
+        verify(repo).promoteToPrimary(3);
+        ArgumentCaptor<EventEnvelope> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(applier).apply(eventCaptor.capture(), eq(NOW));
+        assertEquals("{\"primaryNodeId\":\"S3\",\"s4SourceNodeId\":\"S2\"}", eventCaptor.getValue().payloadJson());
+    }
+
+    @Test void fallsBackToPromotedPrimaryAsS4SourceWhenS2IsDownOrNotReady() {
+        assertEquals("S3", PromoteService.selectS4Source("S3", Map.of()));
+        assertEquals("S3", PromoteService.selectS4Source("S3", Map.of(
+                "S2", new PeerStatus("S2", "REPLICA", 1, 0, 5, "QUARANTINED"))));
+        assertEquals("S2", PromoteService.selectS4Source("S2", Map.of()));
+        assertEquals("S4", PromoteService.selectS4Source("S4", Map.of(
+                "S2", new PeerStatus("S2", "REPLICA", 1, 0, 5, "READY"))));
+    }
+
+    @Test void rejectsPromoteWhenActivePrimaryAtCurrentOrHigherEpochResponds() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        when(repo.read()).thenReturn(new NodeState("REPLICA", 1, 0, 5, "READY"));
+        PeerStatusClient peers = id -> "S1".equals(id)
+                ? Optional.of(new PeerStatus("S1", "PRIMARY", 1, 5, 5, "READY"))
+                : Optional.empty();
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        assertThrows(PromotePreconditionException.class, () -> service.promote(1));
+        verify(repo, never()).promoteToPrimary(any(Long.class));
+    }
+
+    @Test void ignoresStalePrimaryFromLowerEpochWhenPromoting() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 2, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        when(repo.lockForWrite()).thenReturn(initial);
+        when(repo.issueNextSeq()).thenReturn(new IssuedSeq(3, 11));
+        PeerStatusClient peers = id -> "S1".equals(id)
+                ? Optional.of(new PeerStatus("S1", "PRIMARY", 1, 8, 8, "READY"))
+                : Optional.empty();
+        PromoteService service = new PromoteService(
+                new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        PromoteResult result = service.promote(2);
+
+        assertEquals(new PromoteResult("S3", 3, 11, "S3"), result);
+    }
+
+    @Test void rejectsQuarantinedOrRestoringCandidateWithUnavailable() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        when(repo.read()).thenReturn(new NodeState("REPLICA", 1, 0, 5, "QUARANTINED"));
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        assertThrows(NodeUnavailableException.class, () -> service.promote(1));
+    }
+
+    @Test void clusterPropertiesNormalizesPeerKeys() {
+        ClusterProperties props = new ClusterProperties(Map.of("s1", "localhost:9101", "s2", " "));
+        assertEquals(Optional.of("localhost:9101"), props.endpointFor("S1"));
+        assertEquals(Optional.empty(), props.endpointFor("S2"));
+    }
+
+    private static TransactionTemplate immediateTx() {
+        return new TransactionTemplate() {
+            @Override public <T> T execute(TransactionCallback<T> action) {
+                return action.doInTransaction(mock(TransactionStatus.class));
+            }
+        };
+    }
+}

@@ -96,6 +96,29 @@ public class NodeStateRepository {
     }
 
     /**
+     * Promotes a {@code READY} replica to {@code PRIMARY} at {@code newEpoch} and aligns
+     * {@code last_issued_seq = last_applied_seq} so the caller can issue {@code EPOCH_START} via
+     * {@link #issueNextSeq()} in the same transaction.
+     *
+     * @throws IllegalStateException if the node is not {@code REPLICA}, not {@code READY}, or
+     *         {@code newEpoch <= epoch}
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void promoteToPrimary(long newEpoch) {
+        int updated = jdbc.update("""
+                UPDATE node_state
+                   SET role = 'PRIMARY',
+                       epoch = ?,
+                       last_issued_seq = last_applied_seq,
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE singleton = TRUE AND role = 'REPLICA' AND status = 'READY' AND epoch < ?""",
+                newEpoch, newEpoch);
+        if (updated != 1) {
+            throw new IllegalStateException("Cannot promote node to epoch " + newEpoch + ": " + read());
+        }
+    }
+
+    /**
      * Stores {@code initialRole} only if the node has no role yet (fresh database). Called once at startup
      * by {@code NodeRoleInitializer}; opens its own transaction (see the class comment).
      *
