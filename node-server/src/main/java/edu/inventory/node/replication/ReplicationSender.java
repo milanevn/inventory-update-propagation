@@ -336,21 +336,17 @@ public class ReplicationSender {
         try {
             peer = statusProbe.getStatus(destination);
         } catch (ReplicationTransportException error) {
-            int nextRetryCount = progress.retryCount() + 1;
-            Instant nextRetryAt = now.plus(retryBackoff.delayForAttempt(nextRetryCount));
-            progressRepository.recordFailure(destination, nextRetryCount, nextRetryAt,
+            recordHandoverFailure(destination, progress, now, state.epoch(),
                     "GetStatus " + error.statusCode() + ": " + error.getMessage());
-            log.warn("node_id={} handover GetStatus failed destination={} epoch={} retry_count={} "
-                            + "next_retry_at={} status={} message={}",
-                    nodeProperties.id(), destination, state.epoch(), nextRetryCount, nextRetryAt,
-                    error.statusCode(), error.getMessage());
             return Optional.empty();
         }
 
         if (peer.epoch() > state.epoch()) {
-            log.warn("node_id={} handover saw newer epoch on destination={} epoch={} peer_epoch={}",
-                    nodeProperties.id(), destination, state.epoch(), peer.epoch());
+            // Same as STALE_EPOCH from ApplyEvents: report it and back off, so this stale source
+            // does not call GetStatus and publish again on every 500 ms poll until it steps down.
             publisher.publishEvent(new StaleEpochDetected(peer.epoch(), destination, "GetStatus"));
+            recordHandoverFailure(destination, progress, now, state.epoch(),
+                    "STALE_EPOCH: GetStatus peer_epoch=" + peer.epoch());
             return Optional.empty();
         }
 
@@ -447,6 +443,15 @@ public class ReplicationSender {
                         + "retry_count={} next_retry_at={} status={} message={}",
                 nodeProperties.id(), destination, epoch, firstSeq, maxSentSeq, firstEventId, firstRequestId,
                 nextRetryCount, nextRetryAt, statusCode, message);
+    }
+
+    private void recordHandoverFailure(String destination, ReplicationProgress progress, Instant now,
+                                       long epoch, String errorSummary) {
+        int nextRetryCount = progress.retryCount() + 1;
+        Instant nextRetryAt = now.plus(retryBackoff.delayForAttempt(nextRetryCount));
+        progressRepository.recordFailure(destination, nextRetryCount, nextRetryAt, errorSummary);
+        log.warn("node_id={} handover failed destination={} epoch={} retry_count={} next_retry_at={} error={}",
+                nodeProperties.id(), destination, epoch, nextRetryCount, nextRetryAt, errorSummary);
     }
 
     /**

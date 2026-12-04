@@ -177,7 +177,7 @@ Replica chuyển tiếp nguyên vẹn `event_id` và `(epoch, seq)` gốc. Mọi
 - **Lấy bù do bên gửi chủ động.** Nhận `GAP_DETECTED` thì bên gửi đặt con trỏ về `last_applied_seq` mà bên nhận báo và gửi tiếp; `operation_log` giữ vĩnh viễn nên luôn còn dữ liệu để gửi lại, kể cả khi tiến độ bên nhận thấp hơn phần đã ACK (bên nhận bị lùi). Replica khởi động lại cũng được bắt kịp theo cách này, không tự kéo. `FetchEvents` chỉ dùng để replay toàn bộ khi phục hồi (mục 6).
 - Bên gửi đang rảnh (con trỏ đã bằng tiến độ của chính nó) hỏi `GetStatus` của đích mỗi 5 giây; đích `READY` có `last_applied_seq` nhỏ hơn con trỏ (bị lùi, ví dụ khôi phục từ bản sao lưu) thì con trỏ được đặt về giá trị đó và gửi bù ngay, không chờ lệnh ghi mới.
 - Nhận `CONFLICT`: bên gửi ngừng gửi cho node đó và ghi log lỗi; node nhận đã chuyển sang `QUARANTINED`. Trong lúc dừng, bên gửi hỏi `GetStatus` của node đó mỗi 5 giây; khi node về `READY` sau replay, con trỏ được đặt bằng `last_applied_seq` của node và gửi tiếp.
-- Nhận `STALE_EPOCH`: bên gửi thuộc epoch cũ; nếu là primary thì tự chuyển sang replica (mục 6). Cho tới khi chuyển xong, đích đó được thử lại theo backoff như khi gửi lỗi. Thấy epoch cao hơn qua `GetStatus` hoặc `FetchEvents` cũng báo để node tự chuyển như vậy.
+- Nhận `STALE_EPOCH`: bên gửi thuộc epoch cũ; nếu là primary thì tự chuyển sang replica (mục 6). Cho tới khi chuyển xong, đích đó được thử lại theo backoff như khi gửi lỗi. Thấy epoch cao hơn qua `GetStatus` hoặc `FetchEvents` cũng báo để node tự chuyển như vậy; nếu thấy qua `GetStatus` lúc đặt con trỏ đầu epoch thì đích đó cũng được thử lại theo backoff.
 
 ## 5. Giao thức
 
@@ -274,7 +274,7 @@ Integration test chạy một node không có peer tắt bước kiểm tra này
 | Dữ liệu replica bị sửa sai | Kiểm tra bất biến khi khởi động và mỗi 30 giây: tồn kho = tổng nhập − tổng xuất, và không âm | Cách ly node, xóa dữ liệu, replay toàn bộ log, kiểm tra lại |
 | Crash hoặc mất mạng | Bên nhận trả `GAP_DETECTED` hoặc nguồn chưa nhận được ACK | Nguồn gửi lại từ `last_applied_seq + 1` |
 
-Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEvents` đúng phần mà chính sách của node yêu cầu chọn (như khi gửi); node chưa có chính sách thì không nhận gì. Khi chính sách giữ lại một phần, `high_watermark_seq` là `seq` cuối được trả (hoặc `after_seq`). Riêng S4, replay chỉ đến hết lô đầy đủ cuối cùng; phần lẻ tiếp tục chờ theo chính sách lô. Riêng S3, replay vẫn giữ độ trễ (FR-04): `FetchEvents` gửi S3 chỉ trả các sự kiện có `committed_at + n ≤ now` theo đồng hồ của nguồn, với n là `delaySeconds` có hiệu lực tại sự kiện đó; phần chưa đủ hạn được nguồn gửi tiếp như bình thường khi đến hạn.
+Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEvents` đúng phần mà chính sách của node yêu cầu chọn (như khi gửi); node chưa có chính sách thì không nhận gì. Chính sách được áp dụng lặp trên phần còn lại của trang, nên mọi lô S4 đầy đủ trong trang đều được trả. Khi chính sách giữ lại một phần, `high_watermark_seq` là `seq` cuối được trả (hoặc `after_seq`); riêng khi trang đã đủ `limit` và có sự kiện được trả, phần bị giữ có thể nối tiếp sau trang, nên `high_watermark_seq` là tiến độ của node để node yêu cầu hỏi tiếp. Riêng S4, replay chỉ đến hết lô đầy đủ cuối cùng; phần lẻ tiếp tục chờ theo chính sách lô. Riêng S3, replay vẫn giữ độ trễ (FR-04): `FetchEvents` gửi S3 chỉ trả các sự kiện có `committed_at + n ≤ now` theo đồng hồ của nguồn, với n là `delaySeconds` có hiệu lực tại sự kiện đó; phần chưa đủ hạn được nguồn gửi tiếp như bình thường khi đến hạn.
 
 **Kích hoạt và tiếp tục replay:**
 

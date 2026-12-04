@@ -333,6 +333,8 @@ class ReplicationSenderTest {
 
         assertFalse(sender.dispatchDestination("S3"));
         verify(publisher).publishEvent(new StaleEpochDetected(3L, "S3", "GetStatus"));
+        // Backs off too, so the stale source does not ask GetStatus and publish again every 500 ms
+        verify(progressRepository).recordFailure(eq("S3"), eq(1), eq(NOW.plusMillis(500)), startsWith("STALE_EPOCH"));
         verifyNoInteractions(transport);
     }
 

@@ -16,6 +16,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -29,11 +31,14 @@ import java.util.Optional;
  * a stale primary) and publishes {@link StaleEpochDetected} so {@code recovery} can step it down.
  *
  * <p>Replay keeps each node's receiving rule (S3 delay, S4 whole batches) by returning only what the
- * requester's {@link ReplicationPolicy} selects from the read events, exactly as the sender does.
- * A requester without a policy gets no events. When the policy holds events back,
+ * requester's {@link ReplicationPolicy} selects from the read events, exactly as the sender does;
+ * the policy is applied again after each selection, so every complete S4 batch in the page is
+ * returned. A requester without a policy gets no events. When the policy holds events back,
  * {@code high_watermark_seq} is the last returned seq (or {@code after_seq}), so the requester sees
- * itself caught up as far as its rule allows; the rest arrives through normal sending later.
- * Like the sender, this assumes one S4 batch fits in {@code limit} events.
+ * itself caught up as far as its rule allows; the rest arrives through normal sending later. If the
+ * page was full and something was returned, the held-back tail may continue past the page, so
+ * {@code high_watermark_seq} is the node's position and the requester asks again. Like the sender,
+ * this assumes one S4 batch fits in {@code limit} events.
  */
 @Service
 public class ReplicationFetchService {
@@ -114,15 +119,14 @@ public class ReplicationFetchService {
             return new FetchResult(List.of(), afterSeq);
         }
 
-        List<CommittedEvent> selected = policy.get().selectBatch(afterSeq, rows, clock.instant());
-        if (!selected.isEmpty() && selected.get(0).envelope().seq() != afterSeq + 1) {
-            log.error("node_id={} policy for requester={} returned seq={} but after_seq={}; returning no events",
-                    nodeProperties.id(), requester, selected.get(0).envelope().seq(), afterSeq);
-            return new FetchResult(List.of(), afterSeq);
-        }
+        List<CommittedEvent> selected = selectAll(policy.get(), requester, afterSeq, rows, clock.instant());
 
         List<EventEnvelope> events = selected.stream().map(CommittedEvent::envelope).toList();
-        long highWatermark = selected.size() == rows.size()
+        // Everything read was selected, or the page was full and the held-back tail may continue
+        // past it (an S4 batch cut by limit): report the node's position so the requester asks again.
+        // Otherwise the policy holds the tail back and the requester is caught up as far as it allows.
+        boolean moreMayFollow = selected.size() == rows.size() || (rows.size() == limit && !events.isEmpty());
+        long highWatermark = moreMayFollow
                 ? state.lastAppliedSeq()
                 : (events.isEmpty() ? afterSeq : events.get(events.size() - 1).seq());
         log.debug("node_id={} FetchEvents requester={} epoch={} after_seq={} returned={}/{} high_watermark={}{}",
@@ -130,6 +134,33 @@ public class ReplicationFetchService {
                 events.isEmpty() ? "" : " seq=" + events.get(0).seq() + ".." + events.get(events.size() - 1).seq()
                         + " event_id=" + events.get(0).eventId());
         return new FetchResult(events, highWatermark);
+    }
+
+    /**
+     * Calls the policy repeatedly on the rest of {@code rows}, because a policy may return only part
+     * of what is eligible per call (the S4 policy returns one batch), until it selects nothing more.
+     */
+    private List<CommittedEvent> selectAll(ReplicationPolicy policy, String requester, long afterSeq,
+                                           List<CommittedEvent> rows, Instant now) {
+        List<CommittedEvent> selected = new ArrayList<>();
+        long cursor = afterSeq;
+        int offset = 0;
+        while (offset < rows.size()) {
+            List<CommittedEvent> chunk = policy.selectBatch(cursor, rows.subList(offset, rows.size()), now);
+            if (chunk.isEmpty()) {
+                break;
+            }
+            if (chunk.get(0).envelope().seq() != cursor + 1 || chunk.size() > rows.size() - offset) {
+                log.error("node_id={} policy for requester={} returned seq={} size={} after cursor={}; "
+                                + "returning what was selected before", nodeProperties.id(), requester,
+                        chunk.get(0).envelope().seq(), chunk.size(), cursor);
+                break;
+            }
+            selected.addAll(chunk);
+            offset += chunk.size();
+            cursor = chunk.get(chunk.size() - 1).envelope().seq();
+        }
+        return selected;
     }
 
     private static String normaliseRequester(String requestingNodeId) {

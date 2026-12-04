@@ -3,8 +3,10 @@ package edu.inventory.node.replication;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventType;
 import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.policy.BatchReplicationPolicy;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ImmediateReplicationPolicy;
 import edu.inventory.node.policy.ReplicationPolicy;
@@ -83,13 +85,37 @@ class ReplicationFetchServiceTest {
     @Test void policyHoldingEventsBackEndsHighWatermarkAtLastReturnedSeq() {
         when(logRepository.findAfterSeq(4L, 50)).thenReturn(events(5, 10));
         ReplicationFetchService service = serviceWith(
-                policy((afterSeq, candidates) -> candidates.subList(0, 2), "S3"));
+                policy((afterSeq, candidates) -> candidates.stream()
+                        .filter(event -> event.envelope().seq() <= 6).toList(), "S3"));
 
         FetchResult result = service.fetchEvents("S3", 1, 4, 50);
 
         assertEquals(List.of(5L, 6L), seqs(result));
         assertEquals(6L, result.highWatermarkSeq());
         assertEquals(NOW, seenNow);
+    }
+
+    /**
+     * S4 with the real batch policy (default batch size 3), which selects one batch per call: every
+     * complete batch in the page is returned, the incomplete tail is held back.
+     */
+    @Test void returnsEveryCompleteS4BatchInThePage() {
+        when(logRepository.findAfterSeq(0L, 50)).thenReturn(events(1, 7));
+
+        FetchResult result = serviceWith(batchPolicy()).fetchEvents("S4", 1, 0, 50);
+
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L), seqs(result));
+        assertEquals(6L, result.highWatermarkSeq());
+    }
+
+    /** A full page whose S4 tail is incomplete may continue past it: report the node position to ask again. */
+    @Test void fullPageWithHeldBackS4TailReportsNodeHighWatermark() {
+        when(logRepository.findAfterSeq(0L, 7)).thenReturn(events(1, 7));
+
+        FetchResult result = serviceWith(batchPolicy()).fetchEvents("S4", 1, 0, 7);
+
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L), seqs(result));
+        assertEquals(10L, result.highWatermarkSeq());
     }
 
     /** S4: an incomplete batch is not replayed; nothing is returned and the high watermark is after_seq. */
@@ -121,6 +147,10 @@ class ReplicationFetchServiceTest {
 
         assertTrue(result.events().isEmpty());
         assertEquals(4L, result.highWatermarkSeq());
+    }
+
+    private static BatchReplicationPolicy batchPolicy() {
+        return new BatchReplicationPolicy(throughSeq -> List.of(), new EventCodec());
     }
 
     private static List<CommittedEvent> events(long fromSeq, long toSeq) {

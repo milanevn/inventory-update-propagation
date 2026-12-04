@@ -130,7 +130,8 @@ public class ReplicationProgressRepository {
                 INSERT INTO replication_progress (peer_id, last_acked_seq, retry_count, next_retry_at, last_error, updated_at)
                 VALUES (?, 0, 0, NULL, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT (peer_id) DO UPDATE
-                   SET next_retry_at = NULL,
+                   SET retry_count = 0,
+                       next_retry_at = NULL,
                        last_error = EXCLUDED.last_error,
                        updated_at = CURRENT_TIMESTAMP
                 RETURNING peer_id, last_acked_seq, retry_count, next_retry_at, last_error""",
