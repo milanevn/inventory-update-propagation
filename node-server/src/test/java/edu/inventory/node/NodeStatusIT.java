@@ -7,6 +7,7 @@ import edu.inventory.node.support.AbstractNodeIT;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -25,6 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NodeStatusIT extends AbstractNodeIT {
 
     @Autowired JdbcTemplate jdbc;
+
+    /** Other IT classes share the TEST database and may leave this row as a replica or in another epoch. */
+    @BeforeEach void startAsReadyPrimaryInEpochOne() {
+        jdbc.update("UPDATE node_state SET role = 'PRIMARY', status = 'READY', epoch = 1 WHERE singleton = TRUE");
+    }
 
     @AfterEach void restoreNodeState() {
         jdbc.update("UPDATE node_state SET role = 'PRIMARY', status = 'READY' WHERE singleton = TRUE");

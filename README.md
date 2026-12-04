@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, `NodeService.Promote`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện) và `InventoryService` tại từng node: `ExecuteCommand` ghi tại primary (dữ liệu, `operation_log` và kết quả request trong một transaction), `GetInventory`, `ListInventory` ở mọi node; `ReplicationService.ApplyEvents` (replica nhận và áp dụng lô sự kiện). Chưa có worker gửi nên chưa lan truyền giữa các node; các RPC còn lại trả `UNIMPLEMENTED`.
+**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, `NodeService.Promote`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService` (`ApplyEvents` và `FetchEvents` phục vụ replay theo chính sách nhận của node yêu cầu), transport gRPC và worker gửi theo con trỏ (mỗi đích một luồng) có retry backoff lưu bền, lấy bù khi thiếu sự kiện hoặc replica lùi tiến độ, và chọn đích/đặt con trỏ theo `epoch_history`. Worker tích hợp `ReplicationPolicyRegistry`: S1 → S2 nhận replication ngay; S1 → S3 nhận event sau `delaySeconds` (mặc định 5 giây); S2 → S4 nhận theo lô đủ `batchSize` sự kiện nghiệp vụ. `UpdatePolicy` và phục hồi tự động chưa được cài.
 
 ## Yêu cầu
 
