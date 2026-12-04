@@ -6,6 +6,7 @@ import edu.inventory.node.support.MutableClock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.TransientDataAccessResourceException;
+import org.springframework.transaction.CannotCreateTransactionException;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -59,13 +60,18 @@ class InvariantMonitorTest {
         assertTrue(monitor.getPhase() < Integer.MAX_VALUE - 100);
         when(checkService.checkOnce())
                 .thenThrow(new TransientDataAccessResourceException("db restarting"))
+                .thenThrow(new CannotCreateTransactionException("db connection down"))
                 .thenReturn(new CheckResult(true, "READY", List.of()));
+
+        monitor.start();
+        assertTrue(monitor.isRunning());
+        monitor.stop();
 
         monitor.start();
         assertTrue(monitor.isRunning());
 
         clock.advance(Duration.ofSeconds(30));
         assertTrue(monitor.runIfDue());
-        verify(checkService, times(2)).checkOnce();
+        verify(checkService, times(3)).checkOnce();
     }
 }

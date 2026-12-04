@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -84,7 +85,7 @@ public class InvariantMonitor implements SmartLifecycle {
         }
         try {
             runIfDue();
-        } catch (DataAccessException e) {
+        } catch (DataAccessException | TransactionException e) {
             if (running) {
                 log.warn("node_id={} periodic invariant check skipped: database unavailable ({})",
                         properties.id(), e.getMessage());
@@ -99,7 +100,7 @@ public class InvariantMonitor implements SmartLifecycle {
     private void runCheckSafely(String phase) {
         try {
             checkService.checkOnce();
-        } catch (DataAccessException e) {
+        } catch (DataAccessException | TransactionException e) {
             log.warn("node_id={} {} invariant check skipped: database unavailable ({})",
                     properties.id(), phase, e.getMessage());
         }
