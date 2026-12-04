@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -97,5 +98,26 @@ public class ReplicationLogRepository {
                 },
                 eventIds.toArray());
         return byEventId;
+    }
+
+    /**
+     * Reads the route of {@code epoch} from {@code epoch_history}, written when this node applied that
+     * epoch's {@code EPOCH_START}. Epoch 1 has no row (its route is built in, see
+     * {@link EpochRoute#EPOCH_ONE}), so it returns empty for epoch 1.
+     */
+    public Optional<EpochRoute> findEpochRoute(long epoch) {
+        if (epoch < 1) {
+            throw new IllegalArgumentException("epoch must be >= 1: " + epoch);
+        }
+        List<EpochRoute> rows = jdbc.query("""
+                SELECT epoch, start_seq, s4_source_node
+                  FROM epoch_history
+                 WHERE epoch = ?""",
+                (rs, rowNum) -> new EpochRoute(
+                        rs.getLong("epoch"),
+                        rs.getLong("start_seq"),
+                        rs.getString("s4_source_node")),
+                epoch);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 }

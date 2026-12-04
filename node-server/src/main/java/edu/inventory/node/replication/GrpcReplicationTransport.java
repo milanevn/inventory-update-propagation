@@ -2,6 +2,9 @@ package edu.inventory.node.replication;
 
 import edu.inventory.contracts.v1.ApplyReply;
 import edu.inventory.contracts.v1.EventBatch;
+import edu.inventory.contracts.v1.NodeServiceGrpc;
+import edu.inventory.contracts.v1.NodeStatusReply;
+import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.ReplicationTransport;
@@ -9,6 +12,7 @@ import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.ClusterProperties.PeerAddress;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventCodec;
+import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
@@ -22,6 +26,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -31,10 +36,11 @@ import java.util.concurrent.TimeUnit;
  * shutdown.
  */
 @Component
-public class GrpcReplicationTransport implements ReplicationTransport, DisposableBean {
+public class GrpcReplicationTransport implements ReplicationTransport, PeerStatusProbe, DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(GrpcReplicationTransport.class);
 
     static final Duration APPLY_DEADLINE = Duration.ofSeconds(5);
+    static final Duration STATUS_DEADLINE = Duration.ofSeconds(3);
 
     private final NodeProperties nodeProperties;
     private final ClusterProperties clusterProperties;
@@ -63,7 +69,7 @@ public class GrpcReplicationTransport implements ReplicationTransport, Disposabl
         }
 
         try {
-            ApplyReply reply = ReplicationServiceGrpc.newBlockingStub(channelFor(destination))
+            ApplyReply reply = ReplicationServiceGrpc.newBlockingStub(readyChannelFor(destination))
                     .withDeadlineAfter(APPLY_DEADLINE.toMillis(), TimeUnit.MILLISECONDS)
                     .applyEvents(batch.build());
             return toReceipt(destination, reply);
@@ -79,6 +85,57 @@ public class GrpcReplicationTransport implements ReplicationTransport, Disposabl
                             : ": " + error.getStatus().getDescription()),
                     error);
         }
+    }
+
+    @Override
+    public PeerNodeStatus getStatus(String destinationNode) {
+        String destination = normaliseDestination(destinationNode);
+        try {
+            NodeStatusReply reply = NodeServiceGrpc.newBlockingStub(readyChannelFor(destination))
+                    .withDeadlineAfter(STATUS_DEADLINE.toMillis(), TimeUnit.MILLISECONDS)
+                    .getStatus(NodeStatusRequest.getDefaultInstance());
+            return toPeerStatus(destination, reply);
+        } catch (StatusRuntimeException error) {
+            if (error.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+                resetConnectBackoff(destination);
+            }
+            String code = error.getStatus().getCode().name();
+            throw new ReplicationTransportException(destination, code,
+                    "GetStatus to " + destination + " failed with " + code
+                            + (error.getStatus().getDescription() == null
+                            ? ""
+                            : ": " + error.getStatus().getDescription()),
+                    error);
+        }
+    }
+
+    static PeerNodeStatus toPeerStatus(String destination, NodeStatusReply reply) {
+        if (reply.getNodeId().isBlank() || reply.getEpoch() < 1
+                || reply.getLastIssuedSeq() < 0 || reply.getLastAppliedSeq() < 0
+                || reply.getStatus().isBlank()) {
+            throw new ReplicationTransportException(destination, "INVALID_REPLY",
+                    "GetStatus to " + destination + " returned an invalid reply: node_id=" + reply.getNodeId()
+                            + " epoch=" + reply.getEpoch() + " last_applied_seq=" + reply.getLastAppliedSeq()
+                            + " status=" + reply.getStatus(),
+                    null);
+        }
+        return new PeerNodeStatus(reply.getNodeId(), reply.getRole(), reply.getEpoch(),
+                reply.getLastIssuedSeq(), reply.getLastAppliedSeq(), reply.getStatus());
+    }
+
+    private ManagedChannel readyChannelFor(String destination) {
+        ManagedChannel channel = channelFor(destination);
+        if (channel.getState(false) == ConnectivityState.TRANSIENT_FAILURE) {
+            CountDownLatch leavingFailure = new CountDownLatch(1);
+            channel.notifyWhenStateChanged(ConnectivityState.TRANSIENT_FAILURE, leavingFailure::countDown);
+            channel.resetConnectBackoff();
+            try {
+                leavingFailure.await(100, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return channel;
     }
 
     private ManagedChannel channelFor(String destination) {

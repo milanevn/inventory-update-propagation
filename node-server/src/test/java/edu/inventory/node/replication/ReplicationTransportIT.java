@@ -18,6 +18,7 @@ import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.EventPayload.ProductCreated;
 import edu.inventory.node.core.EventPayload.StockIn;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.MutableClock;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Server;
@@ -36,10 +37,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -58,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -101,6 +107,15 @@ class ReplicationTransportIT extends AbstractNodeIT {
         }
     }
 
+    private static final Instant START = Instant.parse("2026-12-04T09:00:00Z");
+
+    @TestBean(methodName = "simulatedClock")
+    Clock clock;
+
+    static Clock simulatedClock() {
+        return new MutableClock(START, ZoneOffset.UTC);
+    }
+
     @Autowired JdbcTemplate jdbc;
     @Autowired EventCodec codec;
     /** Spy so the reconnect test can count failed sends with Mockito {@code timeout} instead of sleeping. */
@@ -133,12 +148,15 @@ class ReplicationTransportIT extends AbstractNodeIT {
     @BeforeEach void resetForTest() {
         // Pause the background worker during setup and deterministic transport tests; T03 auto test starts it.
         worker.stop();
+        sender.resetRuntimeState();
+        ((MutableClock) clock).setInstant(START);
         clearDatabase();
         FAKE_S2.reset();
     }
 
     @AfterEach void cleanUpAfterTest() {
         worker.stop();
+        sender.resetRuntimeState();
         clearDatabase();
         FAKE_S2.reset();
     }
@@ -201,7 +219,7 @@ class ReplicationTransportIT extends AbstractNodeIT {
         assertTrue(c1.getCommitted() && c2.getCommitted() && c3.getCommitted());
 
         assertTrue(delivered.await(5, TimeUnit.SECONDS), "worker did not deliver all 3 events to S2 in time");
-        verify(progress, timeout(5_000)).advanceAck("S2", 3L);
+        awaitLastAckedSeq("S2", 3L, Duration.ofSeconds(5));
 
         assertEquals(List.of(1L, 2L, 3L), receivedEvents.stream().map(ReplicationEvent::getSeq).toList());
         assertEquals(c1.getEventId(), receivedEvents.get(0).getEventId());
@@ -247,6 +265,8 @@ class ReplicationTransportIT extends AbstractNodeIT {
         assertFalse(sender.dispatchDestination("S2"));
         assertEquals(0L, progress.findLastAckedSeq("S2"));
 
+        // Advance simulated clock past the first retry backoff window (500 ms ±20%) before resending.
+        ((MutableClock) clock).advance(Duration.ofSeconds(1));
         assertTrue(sender.dispatchDestination("S2"));
         assertEquals(2L, progress.findLastAckedSeq("S2"));
         assertEquals(2, FAKE_S2.batches.size());
@@ -338,6 +358,7 @@ class ReplicationTransportIT extends AbstractNodeIT {
                     () -> transport.applyEvents("S2", 1L, List.of(codec.envelope(UUID.randomUUID(), 1, 1,
                             UUID.randomUUID(), new ProductCreated("P-02", "Cable", "pcs")))));
             assertEquals("INVALID_REPLY", error.statusCode());
+            ((MutableClock) clock).advance(Duration.ofSeconds(40));
             assertFalse(sender.dispatchDestination("S2"));
             assertEquals(0L, progress.findLastAckedSeq("S2"));
         }
@@ -345,10 +366,10 @@ class ReplicationTransportIT extends AbstractNodeIT {
 
     /**
      * T03 (S2 down, then back): while S2 is down every send fails and the cursor stays; once S2 is back
-     * on the same port the worker reaches it within its own pace. Without resetting the channel's
-     * reconnect backoff, gRPC would by then wait several seconds before trying to connect again.
+     * on the same port the worker reaches it on the next due retry without waiting for gRPC's own
+     * reconnect backoff (up to ~120 s).
      */
-    @Test void peerThatComesBackIsReachedWithoutWaitingForGrpcReconnectBackoff() {
+    @Test void peerThatComesBackIsReachedWithoutWaitingForGrpcReconnectBackoff() throws InterruptedException {
         execute(CommandRequest.newBuilder()
                 .setRequestId(UUID.randomUUID().toString())
                 .setOperation(OperationType.CREATE_PRODUCT)
@@ -359,16 +380,33 @@ class ReplicationTransportIT extends AbstractNodeIT {
 
         stopFakeS2();
         try {
-            worker.start();
-            // About 6 s of failed sends at the 500 ms poll: gRPC's own backoff would have grown past 4 s.
-            verify(transport, timeout(15_000).atLeast(12)).applyEvents(eq("S2"), eq(1L), any());
+            // Trigger 12 consecutive failed sends by advancing the simulated clock past each persistent backoff.
+            for (int i = 0; i < 12; i++) {
+                assertFalse(sender.dispatchDestination("S2"));
+                ((MutableClock) clock).advance(Duration.ofSeconds(40));
+            }
+            verify(transport, times(12)).applyEvents(eq("S2"), eq(1L), any());
             assertEquals(0L, progress.findLastAckedSeq("S2"));
         } finally {
             startFakeS2OnSamePort();
         }
 
-        verify(progress, timeout(2_000)).advanceAck("S2", 1L);
-        assertEquals(1L, progress.findLastAckedSeq("S2"));
+        worker.start();
+        awaitLastAckedSeq("S2", 1L, Duration.ofSeconds(2));
+    }
+
+    /**
+     * Waits for the stored cursor rather than for the spied {@code advanceAck} call: the spy records
+     * the call before the real update commits, so reading right after it can still see the old value.
+     */
+    private void awaitLastAckedSeq(String peerId, long expected, Duration limit) throws InterruptedException {
+        long deadline = System.nanoTime() + limit.toNanos();
+        long actual = progress.findLastAckedSeq(peerId);
+        while (actual != expected && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(20);
+            actual = progress.findLastAckedSeq(peerId);
+        }
+        assertEquals(expected, actual, "last_acked_seq of " + peerId);
     }
 
     private static synchronized void stopFakeS2() {
