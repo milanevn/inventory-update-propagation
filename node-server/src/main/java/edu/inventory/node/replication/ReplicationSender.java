@@ -7,16 +7,18 @@ import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.policy.CommittedEvent;
+import edu.inventory.node.policy.ReplicationPolicy;
+import edu.inventory.node.policy.ReplicationPolicyRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,7 +28,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * Per-destination log shipper (docs/thiet-ke.md, section 4 "Giao nhận và retry", decisions 12 and 17).
  *
  * <p>Reads committed events after each destination's {@code replication_progress.last_acked_seq},
- * asks {@link DestinationBatchSelector} for the eligible contiguous prefix, cuts it to
+ * asks the destination's {@link ReplicationPolicy} (looked up in {@link ReplicationPolicyRegistry};
+ * a destination without a policy is not shipped to) for the eligible contiguous prefix, cuts it to
  * {@value #MAX_EVENTS_PER_CALL} events on the S2/S3 routes (the S4 route ships one whole batch),
  * ships it via {@link ReplicationTransport}, and advances the cursor cumulatively by
  * {@code min(reply.lastAppliedSeq, maxSentSeq)} only on {@code APPLIED} or {@code DUPLICATE}.
@@ -51,32 +54,22 @@ public class ReplicationSender {
     private final NodeStateRepository nodeState;
     private final ReplicationLogRepository logRepository;
     private final ReplicationProgressRepository progressRepository;
-    private final DestinationBatchSelector batchSelector;
+    private final ReplicationPolicyRegistry policies;
     private final ReplicationTransport transport;
     private final Clock clock;
     private final ConcurrentHashMap<String, ReentrantLock> destinationLocks = new ConcurrentHashMap<>();
 
-    @Autowired
     public ReplicationSender(NodeProperties nodeProperties, ClusterProperties clusterProperties,
                              NodeStateRepository nodeState, ReplicationLogRepository logRepository,
                              ReplicationProgressRepository progressRepository,
-                             ObjectProvider<DestinationBatchSelector> batchSelectorProvider,
-                             ReplicationTransport transport, Clock clock) {
-        this(nodeProperties, clusterProperties, nodeState, logRepository, progressRepository,
-                batchSelectorProvider.getIfAvailable(ImmediateS2BatchSelector::new), transport, clock);
-    }
-
-    ReplicationSender(NodeProperties nodeProperties, ClusterProperties clusterProperties,
-                      NodeStateRepository nodeState, ReplicationLogRepository logRepository,
-                      ReplicationProgressRepository progressRepository,
-                      DestinationBatchSelector batchSelector, ReplicationTransport transport,
-                      Clock clock) {
+                             ReplicationPolicyRegistry policies, ReplicationTransport transport,
+                             Clock clock) {
         this.nodeProperties = nodeProperties;
         this.clusterProperties = clusterProperties;
         this.nodeState = nodeState;
         this.logRepository = logRepository;
         this.progressRepository = progressRepository;
-        this.batchSelector = batchSelector;
+        this.policies = policies;
         this.transport = transport;
         this.clock = clock;
     }
@@ -135,20 +128,27 @@ public class ReplicationSender {
             if (!activeDestinations(state).contains(destination)) {
                 return advancedAny;
             }
+            Optional<ReplicationPolicy> policy = policies.getPolicyForDestination(destination);
+            if (policy.isEmpty()) {
+                log.debug("node_id={} no replication policy for destination={}; not sending",
+                        nodeProperties.id(), destination);
+                return advancedAny;
+            }
             long cursor = progressRepository.findLastAckedSeq(destination);
             if (cursor >= state.lastAppliedSeq()) {
                 return advancedAny;
             }
-            List<LoggedEvent> candidates = logRepository.findAfterSeq(cursor, FETCH_LIMIT);
+            List<CommittedEvent> candidates = logRepository.findAfterSeq(cursor, FETCH_LIMIT);
             if (candidates.isEmpty()) {
                 return advancedAny;
             }
-            List<EventEnvelope> batch = batchSelector.selectBatch(destination, cursor, candidates, clock.instant());
-            if (batch.isEmpty()) {
+            List<CommittedEvent> selected = policy.get().selectBatch(cursor, candidates, clock.instant());
+            if (selected.isEmpty()) {
                 return advancedAny;
             }
+            List<EventEnvelope> batch = selected.stream().map(CommittedEvent::envelope).toList();
             if (batch.get(0).seq() != cursor + 1) {
-                log.error("node_id={} batch selector returned seq={} but cursor of destination={} is {}; not sending",
+                log.error("node_id={} policy returned seq={} but cursor of destination={} is {}; not sending",
                         nodeProperties.id(), batch.get(0).seq(), destination, cursor);
                 return advancedAny;
             }

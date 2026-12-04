@@ -2,6 +2,7 @@ package edu.inventory.node.replication;
 
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventType;
+import edu.inventory.node.policy.CommittedEvent;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -31,7 +32,7 @@ public class ReplicationLogRepository {
             rs.getInt("schema_version"),
             rs.getString("payload"));
 
-    private static final RowMapper<LoggedEvent> LOGGED_EVENT_MAPPER = (rs, rowNum) -> new LoggedEvent(
+    private static final RowMapper<CommittedEvent> COMMITTED_EVENT_MAPPER = (rs, rowNum) -> new CommittedEvent(
             EVENT_MAPPER.mapRow(rs, rowNum),
             rs.getObject("committed_at", OffsetDateTime.class).toInstant());
 
@@ -45,7 +46,7 @@ public class ReplicationLogRepository {
      * Reads up to {@code limit} committed events with {@code seq > afterSeq} in ascending {@code seq}
      * order (uses the unique index on {@code operation_log(seq)}).
      */
-    public List<LoggedEvent> findAfterSeq(long afterSeq, int limit) {
+    public List<CommittedEvent> findAfterSeq(long afterSeq, int limit) {
         if (afterSeq < 0) {
             throw new IllegalArgumentException("afterSeq must be >= 0: " + afterSeq);
         }
@@ -58,7 +59,7 @@ public class ReplicationLogRepository {
                   FROM operation_log
                  WHERE seq > ?
                  ORDER BY seq ASC
-                 LIMIT ?""", LOGGED_EVENT_MAPPER, afterSeq, limit);
+                 LIMIT ?""", COMMITTED_EVENT_MAPPER, afterSeq, limit);
     }
 
     /**
