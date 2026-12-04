@@ -1,9 +1,8 @@
 package edu.inventory.node.policy;
 
-import edu.inventory.domain.EventEnvelope;
-
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Propagation policy for a single replication route.
@@ -13,6 +12,9 @@ import java.util.List;
  * introduce a gap in sequence numbers.
  */
 public interface ReplicationPolicy {
+
+    /** Returns the destination node IDs served by this policy. */
+    Set<String> destinationNodeIds();
 
     /**
      * Selects the contiguous prefix of {@code candidates} starting at {@code afterSeq + 1} that is
@@ -24,5 +26,5 @@ public interface ReplicationPolicy {
      * @return contiguous events in ascending {@code seq} order starting from {@code afterSeq + 1},
      *         or an empty list if none are eligible
      */
-    List<EventEnvelope> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now);
+    List<CommittedEvent> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now);
 }

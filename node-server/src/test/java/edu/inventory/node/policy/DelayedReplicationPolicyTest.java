@@ -108,8 +108,8 @@ class DelayedReplicationPolicyTest {
                 .filter(entry -> entry.seq() <= before).toList(), clock);
     }
 
-    private static List<Long> seqs(List<EventEnvelope> events) {
-        return events.stream().map(EventEnvelope::seq).toList();
+    private static List<Long> seqs(List<CommittedEvent> events) {
+        return events.stream().map(candidate -> candidate.envelope().seq()).toList();
     }
 
     private static CommittedEvent event(long seq, Instant committedAt) {

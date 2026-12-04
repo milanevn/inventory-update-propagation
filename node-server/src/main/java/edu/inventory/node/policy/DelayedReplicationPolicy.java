@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** Delayed propagation policy for the {@code S1 -> S3} route. */
 @Component
@@ -25,7 +26,12 @@ public class DelayedReplicationPolicy implements ReplicationPolicy {
     }
 
     @Override
-    public List<EventEnvelope> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
+    public Set<String> destinationNodeIds() {
+        return Set.of("S3");
+    }
+
+    @Override
+    public List<CommittedEvent> selectBatch(long afterSeq, List<CommittedEvent> candidates, Instant now) {
         if (afterSeq < 0) throw new IllegalArgumentException("afterSeq must be >= 0: " + afterSeq);
         Objects.requireNonNull(candidates, "candidates");
         Objects.requireNonNull(now, "now");
@@ -37,7 +43,7 @@ public class DelayedReplicationPolicy implements ReplicationPolicy {
             maximumSeq = Math.max(maximumSeq, candidate.envelope().seq());
         }
         List<Entry> history = delayHistory.findThrough(maximumSeq);
-        List<EventEnvelope> selected = new ArrayList<>(Math.min(candidates.size(), MAX_EVENTS_PER_BATCH));
+        List<CommittedEvent> selected = new ArrayList<>(Math.min(candidates.size(), MAX_EVENTS_PER_BATCH));
         long expectedSeq = afterSeq + 1;
         int delaySeconds = DEFAULT_DELAY_SECONDS;
         int historyIndex = 0;
@@ -55,7 +61,7 @@ public class DelayedReplicationPolicy implements ReplicationPolicy {
             }
 
             if (candidate.committedAt().plusSeconds(delaySeconds).isAfter(now)) break;
-            selected.add(event);
+            selected.add(candidate);
             if (selected.size() == MAX_EVENTS_PER_BATCH) break;
             expectedSeq++;
         }
@@ -63,12 +69,12 @@ public class DelayedReplicationPolicy implements ReplicationPolicy {
     }
 
     /** Shared due-event API for replay callers; applies the same contiguous-prefix rule as shipping. */
-    public List<EventEnvelope> selectDue(long afterSeq, List<CommittedEvent> candidates, Instant now) {
+    public List<CommittedEvent> selectDue(long afterSeq, List<CommittedEvent> candidates, Instant now) {
         return selectBatch(afterSeq, candidates, now);
     }
 
     /** Uses the injected node clock for replay callers that need the current due prefix. */
-    public List<EventEnvelope> selectDueNow(long afterSeq, List<CommittedEvent> candidates) {
+    public List<CommittedEvent> selectDueNow(long afterSeq, List<CommittedEvent> candidates) {
         return selectDue(afterSeq, candidates, clock.instant());
     }
 }

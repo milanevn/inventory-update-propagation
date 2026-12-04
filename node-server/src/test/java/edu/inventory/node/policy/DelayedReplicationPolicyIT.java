@@ -121,7 +121,7 @@ class DelayedReplicationPolicyIT extends AbstractNodeIT {
                 rs.getObject("committed_at", OffsetDateTime.class).toInstant()), afterSeq);
     }
 
-    private static List<Long> seqs(List<EventEnvelope> events) {
-        return events.stream().map(EventEnvelope::seq).toList();
+    private static List<Long> seqs(List<CommittedEvent> events) {
+        return events.stream().map(candidate -> candidate.envelope().seq()).toList();
     }
 }
