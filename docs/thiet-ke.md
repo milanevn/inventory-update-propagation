@@ -114,7 +114,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 
 1. CLI tìm primary (gọi `GetStatus` các node, chọn node `PRIMARY` có epoch cao nhất) và gửi `ExecuteCommand` kèm `request_id`. Có hai node `PRIMARY` cùng epoch cao nhất thì CLI báo lỗi và không gửi gì. Lỗi `UNAVAILABLE` hoặc `DEADLINE_EXCEEDED` thì CLI tìm lại primary và gửi lại với cùng `request_id`, tối đa 3 lần (chờ 500 ms, rồi 1 giây); lệnh đã commit được trả lại kết quả cũ (bước 3 của "Ghi tại primary").
 2. Primary ghi dữ liệu và sự kiện (`operation_log`) trong một transaction, rồi trả kết quả cho client. Client không chờ replica.
-3. Worker của từng đích đọc các sự kiện sau con trỏ của đích đó: gửi cho S2 ngay, cho S3 khi đến hạn.
+3. Worker gửi sự kiện cho S2 ngay sau commit, cho S3 khi các sự kiện đến hạn. Worker tra cứu policy tương ứng với từng đích thông qua `ReplicationPolicyRegistry`. Nếu tìm thấy policy, worker gọi `ReplicationPolicy.selectBatch(afterSeq, candidates, now)` bằng con trỏ đã ACK, danh sách sự kiện ứng viên và thời gian từ `Clock` để lấy danh sách sự kiện cần gửi; nếu đích không có chính sách thì worker không gửi.
 4. S2 áp dụng sự kiện vào dữ liệu và `operation_log` của mình, rồi trả ACK.
 5. Khi sau con trỏ của S4 có đủ n sự kiện nghiệp vụ, worker của S2 gửi cả lô cho S4.
 
@@ -131,7 +131,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 
 | Chính sách | Đích | Quy tắc |
 |---|---|---|
-| Ngay lập tức | S2 | Gửi ngay sau commit: các sự kiện sau con trỏ của S2, tối đa 100 sự kiện liên tục mỗi lần. |
+| Ngay lập tức | S2 | Gửi ngay sau commit: các sự kiện liên tục sau con trỏ của S2. |
 | Trễ n giây | S3 | Chỉ gửi phần đầu liên tục của các sự kiện sau con trỏ của S3 có `committed_at + n ≤ now`, so trên đồng hồ của chính node gửi; n là `delaySeconds` có hiệu lực tại sự kiện đó. Không lưu lịch gửi: sau khi khởi động lại, điều kiện được tính lại từ log. Sau promote, sự kiện primary mới nhận từ primary cũ có `committed_at` là lúc nó áp dụng, muộn hơn lúc commit gốc, nên S3 vẫn nhận trễ ít nhất n giây. |
 | Theo lô n | S4 | Mỗi lô gồm đúng n sự kiện nghiệp vụ liên tục, bắt đầu ngay sau lô trước và kết thúc tại sự kiện nghiệp vụ thứ n; sự kiện hệ thống nằm trong khoảng đó đi cùng lô. n là `batchSize` có hiệu lực tại sự kiện nghiệp vụ đầu tiên của lô; `POLICY_CHANGE` nằm giữa một lô đang gom chỉ áp dụng từ lô sau. Cả lô được gửi trong một lần gọi `ApplyEvents` và S4 áp dụng cả lô trong một transaction, nên S4 không bao giờ ở trạng thái nửa lô. Không xả lô theo thời gian. Biên lô tính từ `operation_log` và con trỏ của S4, nên retry luôn gửi lại đúng lô cũ. S4 bắt kịp hoặc replay cũng chỉ đến hết lô đầy đủ cuối cùng; phần lẻ tiếp tục chờ. |
 
