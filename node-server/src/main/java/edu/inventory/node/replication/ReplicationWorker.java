@@ -4,6 +4,7 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventsCommitted;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
@@ -40,15 +41,18 @@ public class ReplicationWorker implements SmartLifecycle {
 
     private final NodeProperties nodeProperties;
     private final ReplicationSender sender;
+    private final boolean autoStartup;
     private final AtomicBoolean dispatchPending = new AtomicBoolean(false);
     private final Map<String, ExecutorService> destinationExecutors = new ConcurrentHashMap<>();
     private final Map<String, AtomicBoolean> drainPending = new ConcurrentHashMap<>();
     private volatile boolean running;
     private ScheduledExecutorService dispatcher;
 
-    public ReplicationWorker(NodeProperties nodeProperties, ReplicationSender sender) {
+    public ReplicationWorker(NodeProperties nodeProperties, ReplicationSender sender,
+                             @Value("${replication.worker.auto-startup:true}") boolean autoStartup) {
         this.nodeProperties = nodeProperties;
         this.sender = sender;
+        this.autoStartup = autoStartup;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -114,9 +118,14 @@ public class ReplicationWorker implements SmartLifecycle {
         return running;
     }
 
+    /**
+     * {@code replication.worker.auto-startup} (default {@code true}). Integration tests set it to
+     * {@code false} so the worker of a cached Spring context never runs against the shared TEST
+     * database while another test class runs; a test that needs the worker calls {@link #start()}.
+     */
     @Override
     public boolean isAutoStartup() {
-        return true;
+        return autoStartup;
     }
 
     /** Higher than {@code GrpcServerLifecycle} (MAX_VALUE - 100): starts after gRPC, stops before it. */

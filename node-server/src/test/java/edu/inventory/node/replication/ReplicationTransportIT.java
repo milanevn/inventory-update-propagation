@@ -56,13 +56,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 
 /**
  * Integration tests for {@link GrpcReplicationTransport}, {@link ReplicationProgressRepository},
  * {@link ReplicationSender} and {@link ReplicationWorker} over real gRPC and PostgreSQL.
- * Covers T03 (S1 -> S2 immediate propagation after commit, cumulative ACK and crash-safe resend).
+ * Covers T03 (S1 -> S2 immediate propagation after commit, cumulative ACK and crash-safe resend,
+ * and a peer that comes back being reached again at the worker's pace).
  */
 @Import(ReplicationTransportIT.FakeS2PeerConfig.class)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -100,7 +103,8 @@ class ReplicationTransportIT extends AbstractNodeIT {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired EventCodec codec;
-    @Autowired GrpcReplicationTransport transport;
+    /** Spy so the reconnect test can count failed sends with Mockito {@code timeout} instead of sleeping. */
+    @MockitoSpyBean GrpcReplicationTransport transport;
     /** Spy so T03 can wait for the cursor update with Mockito {@code timeout} instead of sleeping. */
     @MockitoSpyBean ReplicationProgressRepository progress;
     @Autowired ReplicationSender sender;
@@ -336,6 +340,51 @@ class ReplicationTransportIT extends AbstractNodeIT {
             assertEquals("INVALID_REPLY", error.statusCode());
             assertFalse(sender.dispatchDestination("S2"));
             assertEquals(0L, progress.findLastAckedSeq("S2"));
+        }
+    }
+
+    /**
+     * T03 (S2 down, then back): while S2 is down every send fails and the cursor stays; once S2 is back
+     * on the same port the worker reaches it within its own pace. Without resetting the channel's
+     * reconnect backoff, gRPC would by then wait several seconds before trying to connect again.
+     */
+    @Test void peerThatComesBackIsReachedWithoutWaitingForGrpcReconnectBackoff() {
+        execute(CommandRequest.newBuilder()
+                .setRequestId(UUID.randomUUID().toString())
+                .setOperation(OperationType.CREATE_PRODUCT)
+                .setProductCode("P-01")
+                .setProductName("Router")
+                .setUnit("pcs")
+                .build());
+
+        stopFakeS2();
+        try {
+            worker.start();
+            // About 6 s of failed sends at the 500 ms poll: gRPC's own backoff would have grown past 4 s.
+            verify(transport, timeout(15_000).atLeast(12)).applyEvents(eq("S2"), eq(1L), any());
+            assertEquals(0L, progress.findLastAckedSeq("S2"));
+        } finally {
+            startFakeS2OnSamePort();
+        }
+
+        verify(progress, timeout(2_000)).advanceAck("S2", 1L);
+        assertEquals(1L, progress.findLastAckedSeq("S2"));
+    }
+
+    private static synchronized void stopFakeS2() {
+        try {
+            fakeS2Server.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static synchronized void startFakeS2OnSamePort() {
+        try {
+            fakeS2Server = NettyServerBuilder.forPort(fakeS2Port).addService(FAKE_S2).build().start();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 

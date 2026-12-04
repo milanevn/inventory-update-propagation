@@ -214,6 +214,32 @@ class ReplicationSenderTest {
         verifyNoInteractions(logRepository, progressRepository, transport);
     }
 
+    /** Destination IDs match whatever case the policy declares them in. */
+    @Test void findsPolicyDeclaredWithLowerCaseDestination() {
+        sender = senderFor("S1", selectAll("s2"));
+        when(nodeState.read()).thenReturn(new NodeState("PRIMARY", 1, 1, 1, "READY"));
+        when(progressRepository.findLastAckedSeq("S2")).thenReturn(0L, 1L);
+        when(logRepository.findAfterSeq(0L, 500)).thenReturn(events(1, 1));
+        when(transport.applyEvents(eq("S2"), eq(1L), any()))
+                .thenReturn(new DeliveryReceipt(ApplyCode.APPLIED, 1, 1, "ok"));
+
+        assertTrue(sender.dispatchDestination("s2"));
+
+        verify(progressRepository).advanceAck("S2", 1L);
+    }
+
+    /** A full read from which the policy selects nothing does not send (and is logged as a WARN). */
+    @Test void doesNotSendWhenPolicySelectsNothingFromFullRead() {
+        sender = senderFor("S2", policy((afterSeq, candidates) -> List.of(), "S4"));
+        when(nodeState.read()).thenReturn(new NodeState("REPLICA", 1, 0, 600, "READY"));
+        when(progressRepository.findLastAckedSeq("S4")).thenReturn(0L);
+        when(logRepository.findAfterSeq(0L, 500)).thenReturn(events(1, 500));
+
+        assertFalse(sender.dispatchDestination("S4"));
+
+        verifyNoInteractions(transport);
+    }
+
     /** Epoch-1 routes: S1 -> S2, S1 -> S3, S2 -> S4 (docs/thiet-ke.md, section 4). */
     @Test void activeDestinationsFollowEpochOneRoutes() {
         NodeState readyPrimary = new NodeState("PRIMARY", 1, 5, 5, "READY");

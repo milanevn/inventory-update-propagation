@@ -11,6 +11,7 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventCodec;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,6 +68,9 @@ public class GrpcReplicationTransport implements ReplicationTransport, Disposabl
                     .applyEvents(batch.build());
             return toReceipt(destination, reply);
         } catch (StatusRuntimeException error) {
+            if (error.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+                resetConnectBackoff(destination);
+            }
             String code = error.getStatus().getCode().name();
             throw new ReplicationTransportException(destination, code,
                     "ApplyEvents to " + destination + " failed with " + code
@@ -86,6 +90,19 @@ public class GrpcReplicationTransport implements ReplicationTransport, Disposabl
                     .usePlaintext()
                     .build();
         });
+    }
+
+    /**
+     * A channel whose peer went down waits on gRPC's own reconnect backoff (growing up to about
+     * 120 s), failing every call fast with {@code UNAVAILABLE} meanwhile. Resetting it makes the
+     * channel reconnect now, so only the worker decides the retry pace and a peer that comes back
+     * is reached on the next send (docs/thiet-ke.md, section 4 "Giao nhận và retry").
+     */
+    private void resetConnectBackoff(String destination) {
+        ManagedChannel channel = channels.get(destination);
+        if (channel != null) {
+            channel.resetConnectBackoff();
+        }
     }
 
     @Override

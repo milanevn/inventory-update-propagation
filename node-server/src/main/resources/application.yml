@@ -26,3 +26,7 @@ cluster:
     s2: ${PEER_S2:localhost:9102}
     s3: ${PEER_S3:localhost:9103}
     s4: ${PEER_S4:localhost:9104}
+replication:
+  worker:
+    # Start the send worker with the node. Integration tests set false and start it themselves.
+    auto-startup: true

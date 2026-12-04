@@ -15,7 +15,7 @@ import static org.mockito.Mockito.when;
 class ReplicationWorkerTest {
 
     private final ReplicationSender sender = mock(ReplicationSender.class);
-    private final ReplicationWorker worker = new ReplicationWorker(new NodeProperties("S1", "PRIMARY", 9101), sender);
+    private final ReplicationWorker worker = new ReplicationWorker(new NodeProperties("S1", "PRIMARY", 9101), sender, true);
     private final CountDownLatch releaseS2 = new CountDownLatch(1);
 
     @AfterEach void tearDown() {

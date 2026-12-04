@@ -46,7 +46,12 @@ public class ReplicationSender {
     static final String BATCH_ROUTE = "S4";
     /** Source of {@link #BATCH_ROUTE} in epoch 1 (docs/thiet-ke.md, section 4 "Tuyen lan truyen"). */
     static final String BATCH_ROUTE_SOURCE = "S2";
-    /** Candidates read per pass; larger than one call so policies see a whole S4 batch or S3 window. */
+    /**
+     * Candidates read per pass; larger than one call so policies see a whole S4 batch or S3 window.
+     * Assumes one S4 batch (at most 100 business events) fits in it, i.e. fewer than 400 system events
+     * sit between them. If a full read yields nothing to send, the sender logs a WARN instead of
+     * stalling silently.
+     */
     static final int FETCH_LIMIT = 500;
 
     private final NodeProperties nodeProperties;
@@ -144,6 +149,10 @@ public class ReplicationSender {
             }
             List<CommittedEvent> selected = policy.get().selectBatch(cursor, candidates, clock.instant());
             if (selected.isEmpty()) {
+                if (candidates.size() == FETCH_LIMIT) {
+                    log.warn("node_id={} policy selected nothing from {} candidates for destination={} after cursor={}; "
+                                    + "a batch may not fit in one read", nodeProperties.id(), FETCH_LIMIT, destination, cursor);
+                }
                 return advancedAny;
             }
             List<EventEnvelope> batch = selected.stream().map(CommittedEvent::envelope).toList();
