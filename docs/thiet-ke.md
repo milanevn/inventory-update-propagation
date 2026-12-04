@@ -143,7 +143,7 @@ Một lệnh ghi đi qua hệ thống như sau:
 - Primary gửi trực tiếp cho mọi node còn lại, trừ S4 khi S4 đang nhận qua S2.
 - Nguồn của S4 được xác định khi promote, ghi trong `EPOCH_START` và cố định trong suốt epoch: là S2 nếu lúc promote S2 còn hoạt động (là replica hoặc chính là primary mới), ngược lại là primary mới. Ở epoch 1, nguồn của S4 là S2.
 - Nguồn của S4 sập giữa epoch thì S4 chờ; nguồn không tự thay đổi.
-- Khi trở thành nguồn của một replica (sau promote), node gọi `GetStatus` của replica đó và đặt con trỏ `= min(last_applied_seq, start_seq − 1)`, với `start_seq` là `seq` của `EPOCH_START` của epoch hiện tại. Nhờ vậy replica luôn nhận lại `EPOCH_START`: nếu nó đang giữ sự kiện của primary cũ tại `seq` đó (ghi đã mất), nội dung khác nhau sinh `CONFLICT` và node được phục hồi bằng replay thay vì lệch dữ liệu âm thầm.
+- Khi trở thành nguồn của một replica (sau promote), node gọi `GetStatus` của replica đó và đặt con trỏ `= min(last_applied_seq, start_seq − 1)`, với `start_seq` là `seq` của `EPOCH_START` của epoch hiện tại. Nhờ vậy replica luôn nhận lại `EPOCH_START`: nếu nó đang giữ sự kiện của primary cũ tại `seq` đó (ghi đã mất), nội dung khác nhau sinh `CONFLICT` và node được phục hồi bằng replay thay vì lệch dữ liệu âm thầm. Việc đặt con trỏ này làm một lần cho mỗi đích trong một epoch: nguồn khởi động lại trong cùng epoch mà con trỏ đã `≥ start_seq` (đích đã ACK `EPOCH_START`) thì giữ nguyên con trỏ. Không hỏi được `GetStatus` thì thử lại theo backoff như khi gửi lỗi.
 
 | Tình huống | Tuyến |
 |---|---|
@@ -175,8 +175,9 @@ Replica chuyển tiếp nguyên vẹn `event_id` và `(epoch, seq)` gốc. Mọi
 - Chỉ `APPLIED` hoặc `DUPLICATE` mới là ACK; gRPC `OK` không đồng nghĩa với đã áp dụng. ACK cộng dồn chỉ là dời con trỏ: `replication_progress.last_acked_seq = min(last_applied_seq trong phản hồi, seq lớn nhất vừa gửi)`.
 - Khi timeout hoặc `UNAVAILABLE`: không dời con trỏ, retry với exponential backoff (bắt đầu 500 ms, nhân đôi, tối đa 30 giây, jitter ±20%). Nhịp thử lại chỉ do worker quyết định: gửi lỗi `UNAVAILABLE` thì transport reset backoff kết nối lại của channel gRPC tới đích đó, nên đích sống lại được gửi ngay ở lần thử kế tiếp thay vì chờ backoff riêng của gRPC (tới khoảng 120 giây). Trạng thái retry lưu trong `replication_progress`. Node gửi crash giữa lúc gửi thì khởi động lại gửi tiếp từ con trỏ; bên nhận áp dụng idempotent nên không trùng.
 - **Lấy bù do bên gửi chủ động.** Nhận `GAP_DETECTED` thì bên gửi đặt con trỏ về `last_applied_seq` mà bên nhận báo và gửi tiếp; `operation_log` giữ vĩnh viễn nên luôn còn dữ liệu để gửi lại, kể cả khi tiến độ bên nhận thấp hơn phần đã ACK (bên nhận bị lùi). Replica khởi động lại cũng được bắt kịp theo cách này, không tự kéo. `FetchEvents` chỉ dùng để replay toàn bộ khi phục hồi (mục 6).
-- Nhận `CONFLICT`: bên gửi ngừng gửi cho node đó và ghi log lỗi; node nhận đã chuyển sang `QUARANTINED`.
-- Nhận `STALE_EPOCH`: bên gửi thuộc epoch cũ; nếu là primary thì tự chuyển sang replica (mục 6).
+- Bên gửi đang rảnh (con trỏ đã bằng tiến độ của chính nó) hỏi `GetStatus` của đích mỗi 5 giây; đích `READY` có `last_applied_seq` nhỏ hơn con trỏ (bị lùi, ví dụ khôi phục từ bản sao lưu) thì con trỏ được đặt về giá trị đó và gửi bù ngay, không chờ lệnh ghi mới.
+- Nhận `CONFLICT`: bên gửi ngừng gửi cho node đó và ghi log lỗi; node nhận đã chuyển sang `QUARANTINED`. Trong lúc dừng, bên gửi hỏi `GetStatus` của node đó mỗi 5 giây; khi node về `READY` sau replay, con trỏ được đặt bằng `last_applied_seq` của node và gửi tiếp.
+- Nhận `STALE_EPOCH`: bên gửi thuộc epoch cũ; nếu là primary thì tự chuyển sang replica (mục 6). Cho tới khi chuyển xong, đích đó được thử lại theo backoff như khi gửi lỗi. Thấy epoch cao hơn qua `GetStatus` hoặc `FetchEvents` cũng báo để node tự chuyển như vậy.
 
 ## 5. Giao thức
 
@@ -199,7 +200,7 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | `INVALID_ARGUMENT` | Request sai định dạng (lệnh ghi: xem "Lệnh ghi" bên dưới); giá trị chính sách ngoài khoảng cho phép; `request_id` dùng lại với nội dung khác; lô `ApplyEvents` sai định dạng (mục 4, "Áp dụng tại replica") |
 | `NOT_FOUND` | Nhập, xuất hoặc truy vấn sản phẩm chưa có |
 | `ALREADY_EXISTS` | Tạo sản phẩm đã có |
-| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; `ApplyEvents` tới node đang là primary khi epoch bên gửi không cũ hơn epoch của node; điều kiện promote không thỏa |
+| `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; `ApplyEvents` tới node đang là primary khi epoch bên gửi không cũ hơn epoch của node; `FetchEvents` có epoch mới hơn epoch của node trả lời (node đó là primary cũ); điều kiện promote không thỏa |
 | `UNAUTHENTICATED` | Thiếu hoặc sai token |
 | `UNAVAILABLE` | Không kết nối được peer; cơ sở dữ liệu của node không khả dụng (chờ tối đa `DB_CONNECTION_TIMEOUT_MS`, mặc định 2000 ms); node đang `QUARANTINED` hoặc `RESTORING` (trừ `GetStatus`) |
 | `DEADLINE_EXCEEDED` | Hết thời gian chờ |
@@ -273,7 +274,7 @@ Integration test chạy một node không có peer tắt bước kiểm tra này
 | Dữ liệu replica bị sửa sai | Kiểm tra bất biến khi khởi động và mỗi 30 giây: tồn kho = tổng nhập − tổng xuất, và không âm | Cách ly node, xóa dữ liệu, replay toàn bộ log, kiểm tra lại |
 | Crash hoặc mất mạng | Bên nhận trả `GAP_DETECTED` hoặc nguồn chưa nhận được ACK | Nguồn gửi lại từ `last_applied_seq + 1` |
 
-Riêng S4, replay chỉ đến hết lô đầy đủ cuối cùng; phần lẻ tiếp tục chờ theo chính sách lô. Riêng S3, replay vẫn giữ độ trễ (FR-04): `FetchEvents` gửi S3 chỉ trả các sự kiện có `committed_at + n ≤ now` theo đồng hồ của nguồn, với n là `delaySeconds` có hiệu lực tại sự kiện đó; phần chưa đủ hạn được nguồn gửi tiếp như bình thường khi đến hạn.
+Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEvents` đúng phần mà chính sách của node yêu cầu chọn (như khi gửi); node chưa có chính sách thì không nhận gì. Khi chính sách giữ lại một phần, `high_watermark_seq` là `seq` cuối được trả (hoặc `after_seq`). Riêng S4, replay chỉ đến hết lô đầy đủ cuối cùng; phần lẻ tiếp tục chờ theo chính sách lô. Riêng S3, replay vẫn giữ độ trễ (FR-04): `FetchEvents` gửi S3 chỉ trả các sự kiện có `committed_at + n ≤ now` theo đồng hồ của nguồn, với n là `delaySeconds` có hiệu lực tại sự kiện đó; phần chưa đủ hạn được nguồn gửi tiếp như bình thường khi đến hạn.
 
 **Kích hoạt và tiếp tục replay:**
 

@@ -3,6 +3,8 @@ package edu.inventory.node.grpc;
 import edu.inventory.contracts.v1.ApplyCode;
 import edu.inventory.contracts.v1.ApplyReply;
 import edu.inventory.contracts.v1.EventBatch;
+import edu.inventory.contracts.v1.FetchReply;
+import edu.inventory.contracts.v1.FetchRequest;
 import edu.inventory.contracts.v1.ReplicationEvent;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.domain.EventEnvelope;
@@ -12,6 +14,9 @@ import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.NodeUnavailableException;
 import edu.inventory.node.replication.NodeNotReplicaException;
 import edu.inventory.node.replication.ReplicationApplyService;
+import edu.inventory.node.replication.ReplicationFetchService;
+import edu.inventory.node.replication.ReplicationFetchService.FetchResult;
+import edu.inventory.node.replication.StaleEpochFetchException;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
@@ -25,8 +30,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * gRPC adapter for {@code ReplicationService}. Currently implements {@code ApplyEvents};
- * {@code FetchEvents} remains {@code UNIMPLEMENTED} until TV2-03.
+ * gRPC adapter for {@code ReplicationService} ({@code ApplyEvents} and {@code FetchEvents}).
+ * Contains no SQL or business rules.
  */
 @Service
 public class ReplicationGrpcService extends ReplicationServiceGrpc.ReplicationServiceImplBase {
@@ -34,10 +39,13 @@ public class ReplicationGrpcService extends ReplicationServiceGrpc.ReplicationSe
 
     private final EventCodec codec;
     private final ReplicationApplyService applyService;
+    private final ReplicationFetchService fetchService;
 
-    public ReplicationGrpcService(EventCodec codec, ReplicationApplyService applyService) {
+    public ReplicationGrpcService(EventCodec codec, ReplicationApplyService applyService,
+                                  ReplicationFetchService fetchService) {
         this.codec = codec;
         this.applyService = applyService;
+        this.fetchService = fetchService;
     }
 
     @Override
@@ -70,6 +78,36 @@ public class ReplicationGrpcService extends ReplicationServiceGrpc.ReplicationSe
             responseObserver.onError(Status.UNAVAILABLE.withDescription("node database is unavailable").asRuntimeException());
         } catch (Exception error) {
             log.error("ApplyEvents failed unexpectedly", error);
+            responseObserver.onError(Status.INTERNAL.withDescription("unexpected replication error").asRuntimeException());
+        }
+    }
+
+    @Override
+    public void fetchEvents(FetchRequest request, StreamObserver<FetchReply> responseObserver) {
+        try {
+            FetchResult result = fetchService.fetchEvents(
+                    request.getRequestingNodeId(),
+                    request.getEpoch(),
+                    request.getAfterSeq(),
+                    request.getLimit());
+            FetchReply.Builder reply = FetchReply.newBuilder()
+                    .setHighWatermarkSeq(result.highWatermarkSeq());
+            for (EventEnvelope event : result.events()) {
+                reply.addEvents(codec.toReplicationEvent(event));
+            }
+            responseObserver.onNext(reply.build());
+            responseObserver.onCompleted();
+        } catch (IllegalArgumentException error) {
+            responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(error.getMessage()).asRuntimeException());
+        } catch (StaleEpochFetchException error) {
+            responseObserver.onError(Status.FAILED_PRECONDITION.withDescription(error.getMessage()).asRuntimeException());
+        } catch (NodeUnavailableException error) {
+            responseObserver.onError(Status.UNAVAILABLE.withDescription(error.getMessage()).asRuntimeException());
+        } catch (DataAccessResourceFailureException | CannotCreateTransactionException | TransactionSystemException error) {
+            log.warn("FetchEvents failed: node database is unavailable ({})", error.getMessage());
+            responseObserver.onError(Status.UNAVAILABLE.withDescription("node database is unavailable").asRuntimeException());
+        } catch (Exception error) {
+            log.error("FetchEvents failed unexpectedly", error);
             responseObserver.onError(Status.INTERNAL.withDescription("unexpected replication error").asRuntimeException());
         }
     }
