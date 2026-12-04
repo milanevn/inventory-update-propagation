@@ -101,7 +101,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
 ## 6. Quy trình xử lý sự cố
 
-Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Worker gửi các tuyến epoch 1 và chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay, S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây), S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ (mặc định 3). Policy S3 trả phần đầu liên tục đã đến hạn; giới hạn 100 sự kiện cho mỗi `ApplyEvents` thuộc worker/transport. Retry lưu bền/lấy bù và `FetchEvents` chưa được cài; `cli set-delay`, `cli set-batch`, `cli promote` nhận `UNIMPLEMENTED` cho tới khi RPC quản trị tương ứng được cài.
+Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ. `cli set-delay`, `cli set-batch`, `cli promote` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy`, `Promote` được cài.
 
 | Việc | Lệnh |
 |---|---|

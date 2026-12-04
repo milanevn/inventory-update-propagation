@@ -1,21 +1,10 @@
 package edu.inventory.contracts;
 
-import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import org.junit.jupiter.api.Test;
-
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.MethodDescriptor;
 import com.google.protobuf.Descriptors.ServiceDescriptor;
-
 import edu.inventory.contracts.v1.CommandReply;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.EventBatch;
@@ -27,6 +16,16 @@ import edu.inventory.contracts.v1.PolicyUpdateRequest;
 import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.contracts.v1.ReplicationEvent;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** T18: the generated service and message descriptors match docs/thiet-ke.md, section 5. */
 class ProtoContractTest {
