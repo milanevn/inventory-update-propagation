@@ -49,4 +49,24 @@ class GrpcPeerStatusClientTest {
             server.shutdownNow();
         }
     }
+
+    @Test void ignoresMalformedGetStatusReply() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        Server server = NettyServerBuilder.forPort(port).addService(new NodeServiceGrpc.NodeServiceImplBase() {
+            @Override public void getStatus(NodeStatusRequest request, StreamObserver<NodeStatusReply> observer) {
+                observer.onNext(NodeStatusReply.newBuilder().setNodeId("S2").setEpoch(0).build());
+                observer.onCompleted();
+            }
+        }).build().start();
+        try {
+            GrpcPeerStatusClient client = new GrpcPeerStatusClient(new ClusterProperties(Map.of(
+                    "s2", "localhost:" + port)));
+            assertTrue(client.fetchStatus("S2").isEmpty());
+        } finally {
+            server.shutdownNow();
+        }
+    }
 }

@@ -38,6 +38,13 @@ public class GrpcPeerStatusClient implements PeerStatusClient {
             NodeStatusReply reply = NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(3, TimeUnit.SECONDS)
                     .getStatus(NodeStatusRequest.getDefaultInstance());
+            if (reply.getNodeId().isBlank() || reply.getEpoch() < 1
+                    || reply.getLastIssuedSeq() < 0 || reply.getLastAppliedSeq() < 0
+                    || reply.getStatus().isBlank()) {
+                log.warn("Peer {} ({}) returned invalid GetStatus reply: node_id={} epoch={} status={}",
+                        nodeId, target.get(), reply.getNodeId(), reply.getEpoch(), reply.getStatus());
+                return Optional.empty();
+            }
             return Optional.of(new PeerStatus(
                     reply.getNodeId(), reply.getRole(), reply.getEpoch(),
                     reply.getLastIssuedSeq(), reply.getLastAppliedSeq(), reply.getStatus()));

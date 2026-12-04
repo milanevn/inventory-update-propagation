@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * End-to-end gRPC + PostgreSQL integration tests for {@code NodeService.Promote}: preconditions,
  * per-node epoch allocation ({@code epoch mod 4}), {@code EPOCH_START} persistence and role switch.
+ * Covers T13, T14, T15 and T24.
  */
 class PromoteIT extends AbstractNodeIT {
 

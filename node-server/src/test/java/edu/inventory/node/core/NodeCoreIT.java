@@ -34,33 +34,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * Lock, sequence numbers and operation_log writes of the shared node core (T01,
- * T02 groundwork).
- */
+/** Lock, sequence numbers and operation_log writes of the shared node core (T01, T02 groundwork). */
 class NodeCoreIT extends AbstractNodeIT {
 
     private static final Instant COMMITTED_AT = Instant.parse("2026-11-25T10:00:00Z");
-    /**
-     * PostgreSQL SQLSTATE for FOR UPDATE NOWAIT on a row locked by another
-     * transaction.
-     */
+    /** PostgreSQL SQLSTATE for FOR UPDATE NOWAIT on a row locked by another transaction. */
     private static final String LOCK_NOT_AVAILABLE = "55P03";
 
-    @Autowired
-    JdbcTemplate jdbc;
-    @Autowired
-    NodeStateRepository nodeState;
-    @Autowired
-    OperationLogRepository operationLog;
-    @Autowired
-    PlatformTransactionManager transactionManager;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired NodeStateRepository nodeState;
+    @Autowired OperationLogRepository operationLog;
+    @Autowired PlatformTransactionManager transactionManager;
 
     private TransactionTemplate tx;
 
-    @BeforeEach
-    @AfterEach
-    void resetLogAndProgress() {
+    @BeforeEach @AfterEach void resetLogAndProgress() {
         tx = new TransactionTemplate(transactionManager);
         jdbc.update("DELETE FROM processed_requests");
         jdbc.update("DELETE FROM operation_log");
@@ -68,18 +56,16 @@ class NodeCoreIT extends AbstractNodeIT {
                 + "status = 'READY' WHERE singleton = TRUE");
     }
 
-    @Test
-    void lockForWriteHoldsTheRowUntilTheTransactionEnds() {
+    @Test void lockForWriteHoldsTheRowUntilTheTransactionEnds() {
         TransactionTemplate other = new TransactionTemplate(transactionManager);
         other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        Runnable tryLockFromOtherConnection = () -> other.executeWithoutResult(status -> jdbc.queryForObject(
-                "SELECT last_issued_seq FROM node_state WHERE singleton = TRUE FOR UPDATE NOWAIT",
-                Long.class));
+        Runnable tryLockFromOtherConnection = () -> other.executeWithoutResult(status ->
+                jdbc.queryForObject("SELECT last_issued_seq FROM node_state WHERE singleton = TRUE FOR UPDATE NOWAIT",
+                        Long.class));
 
         tx.executeWithoutResult(status -> {
             nodeState.lockForWrite();
-            // Locked before any seq is issued, so checks such as request deduplication run
-            // under the lock.
+            // Locked before any seq is issued, so checks such as request deduplication run under the lock.
             DataAccessException blocked = assertThrows(DataAccessException.class, tryLockFromOtherConnection::run);
             assertEquals(LOCK_NOT_AVAILABLE, ((SQLException) blocked.getMostSpecificCause()).getSQLState());
         });
@@ -87,8 +73,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertDoesNotThrow(tryLockFromOtherConnection::run);
     }
 
-    @Test
-    void replicaCannotIssueSeqEvenWithEqualCounters() {
+    @Test void replicaCannotIssueSeqEvenWithEqualCounters() {
         jdbc.update("UPDATE node_state SET role = 'REPLICA' WHERE singleton = TRUE");
 
         assertThrows(IllegalStateException.class, () -> tx.execute(status -> nodeState.issueNextSeq()));
@@ -97,8 +82,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, state.lastAppliedSeq());
     }
 
-    @Test
-    void issuedSeqCarriesTheEpochReadInTheSameStatement() {
+    @Test void issuedSeqCarriesTheEpochReadInTheSameStatement() {
         jdbc.update("UPDATE node_state SET epoch = 3 WHERE singleton = TRUE");
 
         IssuedSeq issued = tx.execute(status -> nodeState.issueNextSeq());
@@ -106,8 +90,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(new IssuedSeq(3, 1), issued);
     }
 
-    @Test
-    void primaryIssuesContiguousSeqAndAdvancesBothCounters() {
+    @Test void primaryIssuesContiguousSeqAndAdvancesBothCounters() {
         assertEquals(1L, writeInTransaction());
         assertEquals(2L, writeInTransaction());
 
@@ -117,8 +100,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(List.of(1L, 2L), jdbc.queryForList("SELECT seq FROM operation_log ORDER BY seq", Long.class));
     }
 
-    @Test
-    void rollbackAfterIssuingSeqLeavesNoGap() {
+    @Test void rollbackAfterIssuingSeqLeavesNoGap() {
         writeInTransaction();
         assertThrows(IllegalStateException.class, () -> tx.execute(status -> {
             writeOnPrimary();
@@ -129,8 +111,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(List.of(1L, 2L), jdbc.queryForList("SELECT seq FROM operation_log ORDER BY seq", Long.class));
     }
 
-    @Test
-    void concurrentWritersGetDistinctContiguousSeq() throws Exception {
+    @Test void concurrentWritersGetDistinctContiguousSeq() throws Exception {
         int threads = 4;
         int writesPerThread = 25;
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -160,16 +141,14 @@ class NodeCoreIT extends AbstractNodeIT {
         }
     }
 
-    @Test
-    void appendRejectsSeqAlreadyInLog() {
+    @Test void appendRejectsSeqAlreadyInLog() {
         writeInTransaction();
 
-        assertThrows(DuplicateKeyException.class, () -> tx.executeWithoutResult(
-                status -> operationLog.append(event(1, EventType.STOCK_IN, UUID.randomUUID()), COMMITTED_AT)));
+        assertThrows(DuplicateKeyException.class, () -> tx.executeWithoutResult(status ->
+                operationLog.append(event(1, EventType.STOCK_IN, UUID.randomUUID()), COMMITTED_AT)));
     }
 
-    @Test
-    void appendStoresCommittedAtPayloadAndNullRequestIdForEpochStart() {
+    @Test void appendStoresCommittedAtPayloadAndNullRequestIdForEpochStart() {
         tx.executeWithoutResult(status -> {
             nodeState.lockForWrite();
             operationLog.append(event(nodeState.issueNextSeq().seq(), EventType.EPOCH_START, null), COMMITTED_AT);
@@ -184,8 +163,7 @@ class NodeCoreIT extends AbstractNodeIT {
                 .toInstant());
     }
 
-    @Test
-    void replicaMarksOnlyTheNextContiguousSeqAndDoesNotIssue() {
+    @Test void replicaMarksOnlyTheNextContiguousSeqAndDoesNotIssue() {
         jdbc.update("UPDATE node_state SET role = 'REPLICA' WHERE singleton = TRUE");
         applyOnReplica(1);
 
@@ -197,8 +175,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(List.of(1L), jdbc.queryForList("SELECT seq FROM operation_log ORDER BY seq", Long.class));
     }
 
-    @Test
-    void replicaCannotMarkSeqMissingFromOperationLog() {
+    @Test void replicaCannotMarkSeqMissingFromOperationLog() {
         jdbc.update("UPDATE node_state SET role = 'REPLICA' WHERE singleton = TRUE");
 
         assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(status -> {
@@ -208,8 +185,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, nodeState.read().lastAppliedSeq());
     }
 
-    @Test
-    void primaryCannotMarkApplied() {
+    @Test void primaryCannotMarkApplied() {
         assertThrows(IllegalStateException.class, () -> applyOnReplica(1));
 
         NodeState state = nodeState.read();
@@ -218,8 +194,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
     }
 
-    @Test
-    void promoteToPrimaryAlignsCountersAndAllowsIssuingNextSeq() {
+    @Test void promoteToPrimaryAlignsCountersAndAllowsIssuingNextSeq() {
         jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
                 + "status = 'READY' WHERE singleton = TRUE");
 
@@ -237,8 +212,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(5L, state.lastAppliedSeq());
     }
 
-    @Test
-    void promoteToPrimaryRejectsNonReadyOrAlreadyPrimaryOrLowerEpoch() {
+    @Test void promoteToPrimaryRejectsNonReadyOrAlreadyPrimaryOrLowerEpoch() {
         assertThrows(IllegalStateException.class,
                 () -> tx.executeWithoutResult(status -> nodeState.promoteToPrimary(2)));
 
@@ -276,10 +250,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, nodeState.read().lastAppliedSeq());
     }
 
-    /**
-     * The replica apply order from docs/thiet-ke.md section 4: lock, append the
-     * received event, mark applied.
-     */
+    /** The replica apply order from docs/thiet-ke.md section 4: lock, append the received event, mark applied. */
     private void applyOnReplica(long seq) {
         tx.executeWithoutResult(status -> {
             nodeState.lockForWrite();
@@ -293,10 +264,7 @@ class NodeCoreIT extends AbstractNodeIT {
         return Objects.requireNonNull(seq);
     }
 
-    /**
-     * The primary write order from docs/thiet-ke.md section 4: lock, issue seq,
-     * append, commit.
-     */
+    /** The primary write order from docs/thiet-ke.md section 4: lock, issue seq, append, commit. */
     private long writeOnPrimary() {
         nodeState.lockForWrite();
         IssuedSeq issued = nodeState.issueNextSeq();

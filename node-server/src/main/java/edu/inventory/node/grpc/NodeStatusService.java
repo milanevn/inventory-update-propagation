@@ -18,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 
 /** NodeService.GetStatus and NodeService.Promote. UpdatePolicy is not implemented yet (returns UNIMPLEMENTED). */
 @Service
@@ -71,9 +72,12 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
             responseObserver.onError(Status.FAILED_PRECONDITION.withDescription(e.getMessage()).asRuntimeException());
         } catch (NodeUnavailableException e) {
             responseObserver.onError(Status.UNAVAILABLE.withDescription(e.getMessage()).asRuntimeException());
-        } catch (DataAccessException e) {
+        } catch (DataAccessException | TransactionException e) {
             log.warn("Promote failed: node database is unavailable ({})", e.getMessage());
             responseObserver.onError(Status.UNAVAILABLE.withDescription("node database is unavailable").asRuntimeException());
+        } catch (Exception e) {
+            log.error("Promote failed unexpectedly", e);
+            responseObserver.onError(Status.INTERNAL.withDescription("unexpected promote error").asRuntimeException());
         }
     }
 }
