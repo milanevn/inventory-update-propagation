@@ -5,6 +5,7 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ReplicationPolicy;
 import edu.inventory.node.policy.ReplicationPolicyRegistry;
@@ -53,11 +54,12 @@ public class ReplicationFetchService {
     private final ReplicationPolicyRegistry policies;
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
+    private final StartupGate startupGate;
     private final TransactionTemplate readOnlyTx;
 
     public ReplicationFetchService(NodeProperties nodeProperties, NodeStateRepository nodeState,
                                    ReplicationLogRepository logRepository, ReplicationPolicyRegistry policies,
-                                   Clock clock, ApplicationEventPublisher publisher,
+                                   Clock clock, ApplicationEventPublisher publisher, StartupGate startupGate,
                                    PlatformTransactionManager transactionManager) {
         this.nodeProperties = nodeProperties;
         this.nodeState = nodeState;
@@ -65,6 +67,7 @@ public class ReplicationFetchService {
         this.policies = policies;
         this.clock = clock;
         this.publisher = publisher;
+        this.startupGate = startupGate;
         this.readOnlyTx = new TransactionTemplate(transactionManager);
         this.readOnlyTx.setReadOnly(true);
     }
@@ -74,7 +77,8 @@ public class ReplicationFetchService {
      * returns the prefix the requester's policy selects.
      *
      * @throws IllegalArgumentException if arguments are outside contract bounds
-     * @throws NodeUnavailableException if this node is {@code QUARANTINED} or {@code RESTORING}
+     * @throws NodeUnavailableException while the startup check has not finished, or if this node is
+     *         {@code QUARANTINED} or {@code RESTORING}
      * @throws StaleEpochFetchException if {@code requestEpoch > nodeState.epoch()}
      */
     public FetchResult fetchEvents(String requestingNodeId, long requestEpoch, long afterSeq, int limit) {
@@ -88,6 +92,11 @@ public class ReplicationFetchService {
         if (limit < MIN_LIMIT || limit > MAX_LIMIT) {
             throw new IllegalArgumentException("limit must be in " + MIN_LIMIT + ".." + MAX_LIMIT + ": " + limit);
         }
+        if (!startupGate.isOpen()) {
+            log.warn("node_id={} UNAVAILABLE startup check not finished FetchEvents requester={} request_epoch={} after_seq={}",
+                    nodeProperties.id(), requester, requestEpoch, afterSeq);
+        }
+        startupGate.requireOpen();
 
         SnapshotRead snapshot = Objects.requireNonNull(readOnlyTx.execute(status -> {
             NodeState state = nodeState.read();

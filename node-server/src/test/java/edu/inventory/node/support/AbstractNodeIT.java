@@ -93,6 +93,8 @@ public abstract class AbstractNodeIT {
         registry.add("node.role", () -> "PRIMARY");
         registry.add("node.grpc-port", () -> grpcPort);
         registry.add("replication.worker.auto-startup", () -> "false");
+        // One node without peers: the startup check would wait for them forever (design section 6).
+        registry.add("node.startup-check.enabled", () -> "false");
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
