@@ -1,10 +1,8 @@
 package edu.inventory.node.policy;
 
+import edu.inventory.node.core.EventCodec;
 import org.junit.jupiter.api.Test;
 
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 
@@ -17,7 +15,7 @@ class DelayedReplicationPolicyRegistryTest {
     void registersImmediateForS1AndS2AndDelayedForS3WithoutDuplicateDestinations() {
         ImmediateReplicationPolicy immediate = new ImmediateReplicationPolicy();
         DelayedReplicationPolicy delayed = new DelayedReplicationPolicy(
-                before -> List.of(), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+                before -> List.of(), new EventCodec());
 
         assertEquals(Set.of("S1", "S2"), immediate.destinationNodeIds());
         assertEquals(Set.of("S3"), delayed.destinationNodeIds());

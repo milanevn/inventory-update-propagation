@@ -42,6 +42,9 @@ import java.sql.SQLException;
  *       behaviour (S3 delay, periodic checks) replace it with {@link MutableClock} via
  *       {@code @TestBean} and move time forward instead of calling {@code sleep}; see
  *       {@code NodeIsolationIT}.</li>
+ *   <li>Replication worker: {@code replication.worker.auto-startup=false}, so the worker of a cached
+ *       context never runs while another IT class uses the same database. A test that needs it calls
+ *       {@code ReplicationWorker.start()} and {@code stop()} itself; see {@code ReplicationTransportIT}.</li>
  * </ul>
  * Override the database with TEST_DB_HOST, TEST_DB_PORT, TEST_DB_NAME, TEST_DB_USER, TEST_DB_PASSWORD.
  */
@@ -89,6 +92,7 @@ public abstract class AbstractNodeIT {
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
         registry.add("node.grpc-port", () -> grpcPort);
+        registry.add("replication.worker.auto-startup", () -> "false");
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }

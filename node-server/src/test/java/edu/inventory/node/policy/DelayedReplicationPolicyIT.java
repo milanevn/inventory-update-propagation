@@ -26,7 +26,10 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Spring Boot + PostgreSQL coverage for delay history and durable re-evaluation after restart (TV3-02). */
+/**
+ * Spring Boot + PostgreSQL coverage for S1-to-S3 with delaySeconds=5, durable policy history, and
+ * restart re-evaluation (TV3-02). The acceptance scenario ID is not defined in CONTRIBUTING.md.
+ */
 class DelayedReplicationPolicyIT extends AbstractNodeIT {
     private static final Instant START = Instant.parse("2026-12-01T00:00:00Z");
 
@@ -35,7 +38,7 @@ class DelayedReplicationPolicyIT extends AbstractNodeIT {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired EventCodec codec;
-    @Autowired DelayHistory delayHistory;
+    @Autowired PolicyHistoryReader policyHistory;
     @Autowired DelayedReplicationPolicy policy;
 
     static Clock simulatedClock() {
@@ -67,20 +70,22 @@ class DelayedReplicationPolicyIT extends AbstractNodeIT {
 
         List<CommittedEvent> all = readAfter(0);
         assertEquals(START, all.getFirst().committedAt());
-        assertEquals(List.of(2L, 4L), delayHistory.findThrough(5).stream().map(DelayHistory.Entry::seq).toList());
+        assertEquals(List.of(2L, 4L), policyHistory.findPolicyChangesThrough(5).stream()
+                .map(EventEnvelope::seq).toList());
 
         ((MutableClock) clock).advance(Duration.ofSeconds(6));
-        assertEquals(List.of(1L, 2L), seqs(policy.selectDueNow(0, all)));
+        assertEquals(List.of(1L, 2L), seqs(policy.selectBatch(0, all, clock.instant())));
         jdbc.update("UPDATE replication_progress SET last_acked_seq = 2 WHERE peer_id = 'S3'");
 
         // A fresh policy instance has no in-memory schedule; it reconstructs eligibility from PostgreSQL.
-        DelayedReplicationPolicy restartedPolicy = new DelayedReplicationPolicy(delayHistory, clock);
+        DelayedReplicationPolicy restartedPolicy = new DelayedReplicationPolicy(policyHistory, codec);
         long cursor = jdbc.queryForObject("SELECT last_acked_seq FROM replication_progress WHERE peer_id = 'S3'", Long.class);
         assertEquals(2L, cursor);
-        assertTrue(restartedPolicy.selectDueNow(cursor, readAfter(cursor)).isEmpty());
+        assertTrue(restartedPolicy.selectBatch(cursor, readAfter(cursor), clock.instant()).isEmpty());
 
         ((MutableClock) clock).advance(Duration.ofSeconds(4));
-        assertEquals(List.of(3L, 4L, 5L), seqs(restartedPolicy.selectDueNow(cursor, readAfter(cursor))));
+        assertEquals(List.of(3L, 4L, 5L),
+                seqs(restartedPolicy.selectBatch(cursor, readAfter(cursor), clock.instant())));
     }
 
     @Test
@@ -92,7 +97,22 @@ class DelayedReplicationPolicyIT extends AbstractNodeIT {
         insertEvent(3, new ProductCreated("P-3", "Item", "pcs"), START);
 
         ((MutableClock) clock).advance(Duration.ofSeconds(6));
-        assertEquals(List.of(1L), seqs(policy.selectDueNow(0, readAfter(0))));
+        assertTrue(policy.selectBatch(0, readAfter(0), clock.instant()).isEmpty());
+    }
+
+    @Test
+    void unsupportedPolicySchemaVersionBlocksTheBatch() {
+        insertEvent(1, new ProductCreated("P-1", "Item", "pcs"), START);
+        EventEnvelope validPolicy = codec.envelope(UUID.randomUUID(), 1, 2, UUID.randomUUID(),
+                new PolicyChanged(PolicyParameter.DELAY_SECONDS, 10, 2));
+        EventEnvelope unsupportedSchema = new EventEnvelope(validPolicy.eventId(), validPolicy.epoch(),
+                validPolicy.seq(), validPolicy.type(), validPolicy.requestId(), EventCodec.SCHEMA_VERSION + 1,
+                validPolicy.payloadJson());
+        insertEnvelope(unsupportedSchema, START);
+        insertEvent(3, new ProductCreated("P-3", "Item", "pcs"), START);
+
+        ((MutableClock) clock).advance(Duration.ofSeconds(6));
+        assertTrue(policy.selectBatch(0, readAfter(0), clock.instant()).isEmpty());
     }
 
     private void insertEvent(long seq, edu.inventory.node.core.EventPayload payload, Instant committedAt) {
