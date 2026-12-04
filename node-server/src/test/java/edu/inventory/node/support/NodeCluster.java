@@ -40,7 +40,7 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * Runs 2..4 real nodes, each in its own Spring context, inside the test JVM, so scenarios that need
- * several nodes (propagation, resend, S4 batch, safe startup) are checked by {@code mvnw verify}.
+ * several nodes (propagation, resend, S4 batch) are checked by {@code mvnw verify}.
  *
  * <ul>
  *   <li>Node {@code Sn} uses database {@code inventory_sn} on the TEST instance (created if missing,
@@ -50,7 +50,7 @@ import static org.awaitility.Awaitility.await;
  *       {@code cluster.peers} point to the nodes of this cluster, and a node not in the cluster to
  *       {@link AbstractNodeIT#UNREACHABLE_PEER}.</li>
  *   <li>Roles follow epoch 1 of the design: {@code S1} is PRIMARY, the others REPLICA. The replication
- *       worker runs as in production.</li>
+ *       worker runs as in production. The startup check is off, so nodes take writes and events at once.</li>
  *   <li>All nodes share one {@link MutableClock}: time stands still until the test calls
  *       {@code clock().advance(...)}.</li>
  *   <li>Missing TEST database: skipped locally, fails on CI (same rule as {@link AbstractNodeIT}).</li>
@@ -214,7 +214,10 @@ public final class NodeCluster implements AutoCloseable {
                 "--logging.include-application-name=false",
                 "--node.id=" + id,
                 "--node.role=" + (PRIMARY_NODE.equals(id) ? "PRIMARY" : "REPLICA"),
-                "--node.grpc-port=" + ports.get(id)));
+                "--node.grpc-port=" + ports.get(id),
+                // Safe startup (TV1-06) off, as in AbstractNodeIT: a fresh S1 would wait for every peer, and
+                // peers outside the cluster never answer. Ignored while the property does not exist yet.
+                "--node.startup-check.enabled=false"));
         for (String peer : ALL_NODES) {
             Integer port = ports.get(peer);
             String address = port == null ? AbstractNodeIT.UNREACHABLE_PEER : "localhost:" + port;
