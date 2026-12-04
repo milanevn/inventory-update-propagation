@@ -119,10 +119,13 @@ public class ReplicationFetchService {
             return new FetchResult(List.of(), afterSeq);
         }
 
-        List<CommittedEvent> selected = selectAll(policy.get(), requester, afterSeq, rows, clock.instant());
+        Instant now = clock.instant();
+        List<CommittedEvent> selected = selectAll(policy.get(), requester, afterSeq, rows, now);
 
         List<EventEnvelope> events = selected.stream().map(CommittedEvent::envelope).toList();
-        if (events.isEmpty() && rows.size() == limit) {
+        // Nothing due yet (S3) is normal; warn only if waiting would not help (a batch longer than limit).
+        if (events.isEmpty() && rows.size() == limit
+                && !PolicyHolds.heldOnlyByTime(policy.get(), afterSeq, rows, now)) {
             log.warn("node_id={} FetchEvents requester={} policy selected nothing from a full page of {} events "
                             + "after_seq={}; a batch may not fit in limit", nodeProperties.id(), requester, limit, afterSeq);
         }

@@ -220,7 +220,10 @@ public class ReplicationSender {
             }
             List<CommittedEvent> selected = policy.get().selectBatch(cursor, candidates, now);
             if (selected.isEmpty()) {
-                if (candidates.size() == FETCH_LIMIT) {
+                // A full page held only until events are due (S3) is normal; warn only when no amount
+                // of waiting would release it, i.e. a batch does not fit in one read.
+                if (candidates.size() == FETCH_LIMIT
+                        && !PolicyHolds.heldOnlyByTime(policy.get(), cursor, candidates, now)) {
                     log.warn("node_id={} policy selected nothing from {} candidates for destination={} after cursor={}; "
                                     + "a batch may not fit in one read", nodeProperties.id(), FETCH_LIMIT, destination, cursor);
                 }
