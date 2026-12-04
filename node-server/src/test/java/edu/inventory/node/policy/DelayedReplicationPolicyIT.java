@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Spring Boot + PostgreSQL coverage for S1-to-S3 with delaySeconds=5, durable policy history, and
- * restart re-evaluation (TV3-02). The acceptance scenario ID is not defined in CONTRIBUTING.md.
+ * restart re-evaluation (TV3-02, T04).
  */
 class DelayedReplicationPolicyIT extends AbstractNodeIT {
     private static final Instant START = Instant.parse("2026-12-01T00:00:00Z");

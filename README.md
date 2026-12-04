@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService.ApplyEvents` (replica nhận và áp dụng lô sự kiện) và transport gRPC cùng worker gửi theo con trỏ cho các tuyến của epoch 1 (S1 → S2, S1 → S3, S2 → S4; mỗi đích một luồng gửi). Hiện chỉ tuyến S2 (ngay lập tức) có chính sách nên chỉ S2 nhận sự kiện; chính sách trễ n giây (S3), theo lô n (S4), retry lưu bền/lấy bù, `FetchEvents` và các RPC quản trị (`UpdatePolicy`, `Promote`) chưa được cài.
+**Tình trạng triển khai:** hiện có `NodeService.GetStatus`, ghi tại primary, đọc tồn kho, `ReplicationService.ApplyEvents`, transport gRPC và worker gửi theo con trỏ cho các tuyến epoch 1. Worker tra `ReplicationPolicyRegistry` để chọn chính sách theo đích: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ (mặc định 3). Chính sách S3 chỉ chọn phần đầu liên tục đã đến hạn; giới hạn 100 sự kiện mỗi lần gọi `ApplyEvents` do worker/transport áp dụng. Retry lưu bền/lấy bù, `FetchEvents` và các RPC quản trị (`UpdatePolicy`, `Promote`) chưa được cài.
 
 ## Yêu cầu
 
