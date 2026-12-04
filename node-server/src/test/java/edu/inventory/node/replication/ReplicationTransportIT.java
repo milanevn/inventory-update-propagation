@@ -64,7 +64,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -220,7 +219,7 @@ class ReplicationTransportIT extends AbstractNodeIT {
         assertTrue(c1.getCommitted() && c2.getCommitted() && c3.getCommitted());
 
         assertTrue(delivered.await(5, TimeUnit.SECONDS), "worker did not deliver all 3 events to S2 in time");
-        verify(progress, timeout(5_000)).advanceAck("S2", 3L);
+        awaitLastAckedSeq("S2", 3L, Duration.ofSeconds(5));
 
         assertEquals(List.of(1L, 2L, 3L), receivedEvents.stream().map(ReplicationEvent::getSeq).toList());
         assertEquals(c1.getEventId(), receivedEvents.get(0).getEventId());
@@ -370,7 +369,7 @@ class ReplicationTransportIT extends AbstractNodeIT {
      * on the same port the worker reaches it on the next due retry without waiting for gRPC's own
      * reconnect backoff (up to ~120 s).
      */
-    @Test void peerThatComesBackIsReachedWithoutWaitingForGrpcReconnectBackoff() {
+    @Test void peerThatComesBackIsReachedWithoutWaitingForGrpcReconnectBackoff() throws InterruptedException {
         execute(CommandRequest.newBuilder()
                 .setRequestId(UUID.randomUUID().toString())
                 .setOperation(OperationType.CREATE_PRODUCT)
@@ -393,8 +392,21 @@ class ReplicationTransportIT extends AbstractNodeIT {
         }
 
         worker.start();
-        verify(progress, timeout(2_000)).advanceAck("S2", 1L);
-        assertEquals(1L, progress.findLastAckedSeq("S2"));
+        awaitLastAckedSeq("S2", 1L, Duration.ofSeconds(2));
+    }
+
+    /**
+     * Waits for the stored cursor rather than for the spied {@code advanceAck} call: the spy records
+     * the call before the real update commits, so reading right after it can still see the old value.
+     */
+    private void awaitLastAckedSeq(String peerId, long expected, Duration limit) throws InterruptedException {
+        long deadline = System.nanoTime() + limit.toNanos();
+        long actual = progress.findLastAckedSeq(peerId);
+        while (actual != expected && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(20);
+            actual = progress.findLastAckedSeq(peerId);
+        }
+        assertEquals(expected, actual, "last_acked_seq of " + peerId);
     }
 
     private static synchronized void stopFakeS2() {

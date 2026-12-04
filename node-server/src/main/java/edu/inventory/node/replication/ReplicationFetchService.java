@@ -122,6 +122,10 @@ public class ReplicationFetchService {
         List<CommittedEvent> selected = selectAll(policy.get(), requester, afterSeq, rows, clock.instant());
 
         List<EventEnvelope> events = selected.stream().map(CommittedEvent::envelope).toList();
+        if (events.isEmpty() && rows.size() == limit) {
+            log.warn("node_id={} FetchEvents requester={} policy selected nothing from a full page of {} events "
+                            + "after_seq={}; a batch may not fit in limit", nodeProperties.id(), requester, limit, afterSeq);
+        }
         // Everything read was selected, or the page was full and the held-back tail may continue
         // past it (an S4 batch cut by limit): report the node's position so the requester asks again.
         // Otherwise the policy holds the tail back and the requester is caught up as far as it allows.

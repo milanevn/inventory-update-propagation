@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService` (`ApplyEvents` và `FetchEvents` phục vụ replay theo chính sách nhận của node yêu cầu), transport gRPC và worker gửi theo con trỏ (mỗi đích một luồng) có retry backoff lưu bền, lấy bù khi thiếu sự kiện hoặc replica lùi tiến độ, và chọn đích/đặt con trỏ theo `epoch_history`. Hiện mới có chính sách gửi ngay (S1/S2); chính sách trễ n giây (S3), theo lô n (S4), các RPC quản trị (`UpdatePolicy`, `Promote`) và phục hồi tự động chưa được cài.
+**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService` (`ApplyEvents` và `FetchEvents` phục vụ replay theo chính sách nhận của node yêu cầu), transport gRPC và worker gửi theo con trỏ (mỗi đích một luồng) có retry backoff lưu bền, lấy bù khi thiếu sự kiện hoặc replica lùi tiến độ, và chọn đích/đặt con trỏ theo `epoch_history`. Đã có chính sách gửi ngay (S2) và theo lô n (S4); chính sách trễ n giây (S3), các RPC quản trị (`UpdatePolicy`, `Promote`) và phục hồi tự động chưa được cài.
 
 ## Yêu cầu
 
