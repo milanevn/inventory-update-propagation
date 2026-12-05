@@ -4,7 +4,10 @@ import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.node.config.ClusterProperties;
+import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
+import edu.inventory.node.replication.GrpcReplicationTransport;
 import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -37,15 +40,18 @@ class GrpcPeerStatusClientTest {
                 observer.onCompleted();
             }
         }).build().start();
+        GrpcReplicationTransport transport = new GrpcReplicationTransport(
+                new NodeProperties("S1", "REPLICA", 9101),
+                new ClusterProperties(Map.of("s2", "localhost:" + port, "s3", "localhost:1")),
+                new EventCodec());
         try {
-            GrpcPeerStatusClient client = new GrpcPeerStatusClient(new ClusterProperties(Map.of(
-                    "s2", "localhost:" + port,
-                    "s3", "localhost:1")));
+            GrpcPeerStatusClient client = new GrpcPeerStatusClient(transport);
 
             assertEquals(Optional.of(new PeerStatus("S2", "REPLICA", 2, 0, 7, "READY")), client.fetchStatus("S2"));
             assertTrue(client.fetchStatus("S3").isEmpty());
             assertTrue(client.fetchStatus("S4").isEmpty());
         } finally {
+            transport.destroy();
             server.shutdownNow();
         }
     }
@@ -61,11 +67,15 @@ class GrpcPeerStatusClientTest {
                 observer.onCompleted();
             }
         }).build().start();
+        GrpcReplicationTransport transport = new GrpcReplicationTransport(
+                new NodeProperties("S1", "REPLICA", 9101),
+                new ClusterProperties(Map.of("s2", "localhost:" + port)),
+                new EventCodec());
         try {
-            GrpcPeerStatusClient client = new GrpcPeerStatusClient(new ClusterProperties(Map.of(
-                    "s2", "localhost:" + port)));
+            GrpcPeerStatusClient client = new GrpcPeerStatusClient(transport);
             assertTrue(client.fetchStatus("S2").isEmpty());
         } finally {
+            transport.destroy();
             server.shutdownNow();
         }
     }

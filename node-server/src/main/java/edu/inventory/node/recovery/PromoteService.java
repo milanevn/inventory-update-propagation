@@ -156,9 +156,10 @@ public class PromoteService {
                     entry.getValue().get().ifPresent(peer -> reachable.put(entry.getKey(), peer));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    log.warn("Interrupted while querying peer {} during promote", entry.getKey());
+                    throw new NodeUnavailableException("Interrupted while querying peer " + entry.getKey() + " during promote");
                 } catch (ExecutionException e) {
-                    log.warn("Failed querying peer {} during promote: {}", entry.getKey(), e.getCause().getMessage());
+                    throw new NodeUnavailableException("Failed querying peer " + entry.getKey()
+                            + " during promote: " + e.getCause().getMessage());
                 }
             }
             return reachable;

@@ -6,7 +6,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Peer gRPC endpoints configured via {@code cluster.peers.s1..s4} ({@code PEER_S1..PEER_S4}).
@@ -21,23 +20,12 @@ public record ClusterProperties(Map<String, String> peers) {
         Map<String, String> normalised = new LinkedHashMap<>();
         if (peers != null) {
             for (Map.Entry<String, String> entry : peers.entrySet()) {
-                if (entry.getValue() == null || entry.getValue().isBlank()) {
-                    continue;
-                }
                 String id = normaliseNodeId(entry.getKey());
                 PeerAddress parsed = PeerAddress.parse(entry.getValue());
                 normalised.put(id, parsed.host() + ":" + parsed.port());
             }
         }
         peers = Map.copyOf(normalised);
-    }
-
-    /** Returns the raw configured endpoint of {@code nodeId}, if present. */
-    public Optional<String> endpointFor(String nodeId) {
-        if (nodeId == null || nodeId.isBlank()) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(peers.get(normaliseNodeId(nodeId)));
     }
 
     /** Returns the parsed {@code host:port} endpoint of {@code nodeId}. */

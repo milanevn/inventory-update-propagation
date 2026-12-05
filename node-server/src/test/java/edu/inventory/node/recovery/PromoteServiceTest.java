@@ -1,7 +1,6 @@
 package edu.inventory.node.recovery;
 
 import edu.inventory.domain.EventEnvelope;
-import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventApplier;
 import edu.inventory.node.core.EventCodec;
@@ -28,6 +27,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -133,10 +133,32 @@ class PromoteServiceTest {
         assertThrows(NodeUnavailableException.class, () -> service.promote(1));
     }
 
-    @Test void clusterPropertiesNormalizesPeerKeys() {
-        ClusterProperties props = new ClusterProperties(Map.of("s1", "localhost:9101", "s2", " "));
-        assertEquals(Optional.of("localhost:9101"), props.endpointFor("S1"));
-        assertEquals(Optional.empty(), props.endpointFor("S2"));
+    @Test void throwsUnavailableWhenPeerQueryFailsOrIsInterrupted() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        when(repo.read()).thenReturn(new NodeState("REPLICA", 1, 0, 5, "READY"));
+
+        PeerStatusClient failingPeers = id -> {
+            throw new IllegalStateException("unexpected client failure");
+        };
+        PromoteService failingService = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                failingPeers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
+                mock(ApplicationEventPublisher.class));
+        assertThrows(NodeUnavailableException.class, () -> failingService.promote(1));
+        verify(repo, never()).promoteToPrimary(any(Long.class));
+
+        Thread.currentThread().interrupt();
+        try {
+            PromoteService interruptedService = new PromoteService(
+                    new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                    id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
+                    mock(ApplicationEventPublisher.class));
+            assertThrows(NodeUnavailableException.class, () -> interruptedService.promote(1));
+            assertTrue(Thread.currentThread().isInterrupted());
+            verify(repo, never()).promoteToPrimary(any(Long.class));
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private static TransactionTemplate immediateTx() {

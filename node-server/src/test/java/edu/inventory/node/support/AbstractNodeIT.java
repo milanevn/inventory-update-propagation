@@ -88,6 +88,8 @@ public abstract class AbstractNodeIT {
         registry.add("spring.datasource.url", () -> DB_URL);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
+        // Cached Spring test contexts hold open Hikari pools until JVM exit; keep each small so TEST (100 conns) is never exhausted.
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
         registry.add("spring.flyway.clean-disabled", () -> "false");
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
