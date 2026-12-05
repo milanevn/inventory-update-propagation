@@ -106,6 +106,9 @@ public abstract class AbstractNodeIT {
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
+        // Other ITs (e.g. InventoryQueryIT) insert directly into inventory without stock_in rows;
+        // InvariantCheckIT starts and stops InvariantMonitor manually with MutableClock.
+        registry.add("recovery.invariant-check.enabled", () -> "false");
     }
 
     /** gRPC port of the node in this test's Spring context. */
