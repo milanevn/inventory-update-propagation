@@ -31,7 +31,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -58,8 +57,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Integration tests for startup and 30-second periodic inventory invariant checks (docs/thiet-ke.md,
  * section 6 "Phục hồi dữ liệu"): detection and quarantine for T12, gRPC UNAVAILABLE behaviour when
  * QUARANTINED, and REPEATABLE READ snapshot isolation under concurrent {@link EventApplier} writes.
+ * Starts and stops {@link InvariantMonitor} manually in {@code setUp}/{@code tearDown} with {@link MutableClock}.
  */
-@TestPropertySource(properties = "recovery.invariant-check.enabled=true")
 class InvariantCheckIT extends AbstractNodeIT {
 
     private static final Instant START = Instant.parse("2026-12-03T08:00:00Z");

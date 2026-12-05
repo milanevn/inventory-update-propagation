@@ -88,6 +88,8 @@ public abstract class AbstractNodeIT {
         registry.add("spring.datasource.url", () -> DB_URL);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
+        // Cached Spring test contexts hold open Hikari pools until JVM exit; keep each small so TEST (100 conns) is never exhausted.
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
         registry.add("spring.flyway.clean-disabled", () -> "false");
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
@@ -97,7 +99,7 @@ public abstract class AbstractNodeIT {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
         // Other ITs (e.g. InventoryQueryIT) insert directly into inventory without stock_in rows;
-        // InvariantCheckIT enables the monitor in its own context with MutableClock.
+        // InvariantCheckIT starts and stops InvariantMonitor manually with MutableClock.
         registry.add("recovery.invariant-check.enabled", () -> "false");
     }
 
