@@ -50,7 +50,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `NODE_ID` | Định danh node | `S1` |
 | `NODE_ROLE` | Vai trò ban đầu, `PRIMARY` hoặc `REPLICA`; chỉ dùng khi cơ sở dữ liệu của node còn mới. `PRIMARY` chỉ có hiệu lực khi cụm mới tinh: mọi peer trả lời và đều ở `seq` 0; có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` (thiết kế mục 6 "Khởi động an toàn"). Sau đó vai trò lưu trong `node_state` | `PRIMARY` |
 | `GRPC_PORT` | Cổng gRPC, bind trên mọi interface | `9101` |
-| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
+| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | Cơ sở dữ liệu của node | `localhost`, `5541`, `inventory` |
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
@@ -143,7 +143,7 @@ Node bị cách ly khi kiểm tra bất biến thất bại; phục hồi bằng
 | `FlywayValidateException`, `checksum mismatch` hoặc `Detected applied migration not resolved locally` | Database cục bộ chứa migration từ nhánh khác: làm theo dòng "Xóa dữ liệu và bắt đầu lại" ở mục 2. |
 | Node dừng, log có `OutOfMemoryError: Java heap space` | Script giới hạn heap ở `-Xmx256m`. Tăng giá trị trong `run-local.ps1`, `run-node.ps1` và cập nhật quyết định 8. |
 | `Cannot bind gRPC port 910x` | Cổng đã bị chiếm; `doctor.ps1` chỉ ra tiến trình đang giữ cổng. |
-| Lệnh ghi nhận `UNAVAILABLE` kèm `startup check not finished`, log node có `startup check waiting for peers` | Node đang chờ peer trả lời `GetStatus` (thiết kế mục 6 "Khởi động an toàn"). Chạy các node còn lại (`run-local.ps1`); node có cơ sở dữ liệu mới hoặc node lưu `PRIMARY` chạy một mình (`run-local.ps1 -Node S1`) sẽ chờ mãi, đây là hành vi đúng. |
+| Lệnh ghi nhận `UNAVAILABLE` kèm `startup check not finished`, log node có `startup check waiting for peers` | Node đang chờ peer trả lời `GetStatus` (thiết kế mục 6 "Khởi động an toàn"). Chạy các node còn lại (`run-local.ps1`); node có cơ sở dữ liệu mới hoặc node lưu `PRIMARY` chạy một mình (`run-local.ps1 -Node S1`) sẽ chờ mãi, đây là hành vi đúng. Trong lúc chờ, `GetStatus` vẫn trả `status=READY` (và `role=PRIMARY` nếu đã lưu), nên `cluster-status.ps1` và `run-local.ps1` vẫn báo `READY`; xem log node để biết bước kiểm tra đã xong chưa (`startup check done`). |
 | Sau khi xóa dữ liệu một node, node lên `REPLICA` + `RESTORING` thay vì `PRIMARY` | Peer còn dữ liệu nên node không tự làm primary với `seq` 0. Muốn cụm mới tinh thì xóa dữ liệu cả 4 node (dòng "Xóa dữ liệu và bắt đầu lại" ở mục 2). |
 | Log build có `INTEGRATION TESTS SKIPPED` | Instance TEST chưa chạy: `.\scripts\local-pg.ps1 start -Node TEST`. |
 | Cảnh báo `flyway-community-db-support … 401` hoặc `Mockito is currently self-attaching` | Không ảnh hưởng; bỏ qua. |

@@ -8,6 +8,7 @@ import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ReplicationPolicy;
 import edu.inventory.node.policy.ReplicationPolicyRegistry;
@@ -70,6 +71,7 @@ public class ReplicationSender {
     private final RetryBackoff retryBackoff;
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
+    private final StartupGate startupGate;
 
     private final ConcurrentHashMap<String, ReentrantLock> destinationLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> initializedEpochByDestination = new ConcurrentHashMap<>();
@@ -82,7 +84,7 @@ public class ReplicationSender {
                              ReplicationProgressRepository progressRepository,
                              ReplicationPolicyRegistry policies, ReplicationTransport transport,
                              PeerStatusProbe statusProbe, RetryBackoff retryBackoff, Clock clock,
-                             ApplicationEventPublisher publisher) {
+                             ApplicationEventPublisher publisher, StartupGate startupGate) {
         this.nodeProperties = nodeProperties;
         this.clusterProperties = clusterProperties;
         this.nodeState = nodeState;
@@ -94,6 +96,7 @@ public class ReplicationSender {
         this.retryBackoff = retryBackoff;
         this.clock = clock;
         this.publisher = publisher;
+        this.startupGate = startupGate;
     }
 
     /** Destinations this node currently ships to, read from the current {@code node_state}. */
@@ -103,10 +106,11 @@ public class ReplicationSender {
 
     /**
      * Destinations this node ships to according to the route table for {@code state.epoch()}
-     * (docs/thiet-ke.md, section 4 "Tuyến lan truyền").
+     * (docs/thiet-ke.md, section 4 "Tuyến lan truyền"). None while the startup check runs: a stored
+     * {@code PRIMARY} may be stale until it has compared epochs with its peers (section 6 "Khởi động an toàn").
      */
     List<String> activeDestinations(NodeState state) {
-        if (!"READY".equals(state.status())) {
+        if (!startupGate.isOpen() || !"READY".equals(state.status())) {
             return List.of();
         }
         Optional<EpochRoute> routeOpt = resolveRoute(state.epoch());
