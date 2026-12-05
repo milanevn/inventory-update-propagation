@@ -40,7 +40,8 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * Runs 2..4 real nodes, each in its own Spring context, inside the test JVM, so scenarios that need
- * several nodes (propagation, resend, S4 batch) are checked by {@code mvnw verify}.
+ * several nodes (propagation, resend, S3 delay, S4 batch) can be written as ITs run by {@code mvnw verify}.
+ * {@code MultiNodeClusterIT} is the example; S3 delay and S4 batch have no test yet.
  *
  * <ul>
  *   <li>Node {@code Sn} uses database {@code inventory_sn} on the TEST instance (created if missing,
@@ -53,6 +54,8 @@ import static org.awaitility.Awaitility.await;
  *       worker runs as in production. The startup check is off, so nodes take writes and events at once.</li>
  *   <li>All nodes share one {@link MutableClock}: time stands still until the test calls
  *       {@code clock().advance(...)}.</li>
+ *   <li>Each node's connection pool is capped at {@value #POOL_SIZE}: the cached contexts of
+ *       {@link AbstractNodeIT} keep their pools open in the same JVM, and TEST allows 100 connections.</li>
  *   <li>Missing TEST database: skipped locally, fails on CI (same rule as {@link AbstractNodeIT}).</li>
  * </ul>
  *
@@ -64,6 +67,12 @@ public final class NodeCluster implements AutoCloseable {
 
     /** Default wait for propagation; generous so a slow CI runner does not fail the build. */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(20);
+
+    /**
+     * Connections per node. Hikari opens the whole pool up front (minimumIdle = maximumPoolSize), so the
+     * default of 10 would hold 40 connections for a 4-node cluster.
+     */
+    static final int POOL_SIZE = 4;
 
     private static final String PRIMARY_NODE = "S1";
     private static final List<String> ALL_NODES = List.of("S1", "S2", "S3", "S4");
@@ -96,7 +105,11 @@ public final class NodeCluster implements AutoCloseable {
             }
             return cluster;
         } catch (RuntimeException e) {
-            cluster.close();
+            try {
+                cluster.close();
+            } catch (RuntimeException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
             throw e;
         }
     }
@@ -177,12 +190,27 @@ public final class NodeCluster implements AutoCloseable {
         startNode(id);
     }
 
-    /** Stops every node, the primary last. */
+    /**
+     * Stops every node, the primary last. A node that fails to stop does not keep the others running:
+     * every node is stopped, then the first failure is thrown with the later ones suppressed.
+     */
     @Override
     public void close() {
         List<String> running = new ArrayList<>(contexts.keySet());
+        RuntimeException failure = null;
         for (int i = running.size() - 1; i >= 0; i--) {
-            stop(running.get(i));
+            try {
+                stop(running.get(i));
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
@@ -208,6 +236,7 @@ public final class NodeCluster implements AutoCloseable {
                 "--spring.datasource.url=" + AbstractNodeIT.databaseUrl(databaseName(id)),
                 "--spring.datasource.username=" + AbstractNodeIT.DB_USER,
                 "--spring.datasource.password=" + AbstractNodeIT.DB_PASSWORD,
+                "--spring.datasource.hikari.maximum-pool-size=" + POOL_SIZE,
                 "--spring.main.banner-mode=off",
                 // Logging is shared by the JVM: the [inventory-node-Sn] tag would name the last node
                 // started, not the one logging. Replication logs carry node_id= themselves.
