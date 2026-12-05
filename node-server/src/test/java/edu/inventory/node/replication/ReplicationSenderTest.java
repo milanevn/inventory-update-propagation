@@ -7,8 +7,10 @@ import edu.inventory.domain.ReplicationTransport.ApplyCode;
 import edu.inventory.domain.ReplicationTransport.DeliveryReceipt;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ImmediateReplicationPolicy;
 import edu.inventory.node.policy.ReplicationPolicy;
@@ -69,9 +71,13 @@ class ReplicationSenderTest {
     }
 
     private ReplicationSender senderFor(String nodeId, ReplicationPolicy... policies) {
+        return senderFor(nodeId, new StartupGate(new StartupCheckProperties(false)), policies);
+    }
+
+    private ReplicationSender senderFor(String nodeId, StartupGate gate, ReplicationPolicy... policies) {
         return new ReplicationSender(new NodeProperties(nodeId, "PRIMARY", 9101), PEERS, nodeState,
                 logRepository, progressRepository, new ReplicationPolicyRegistry(List.of(policies)), transport,
-                statusProbe, new RetryBackoff(() -> 0.5), clock, publisher);
+                statusProbe, new RetryBackoff(() -> 0.5), clock, publisher, gate);
     }
 
     private static ReplicationPolicy selectAll(String... destinations) {
@@ -388,6 +394,24 @@ class ReplicationSenderTest {
         assertFalse(sender.dispatchDestination("S2"));
 
         verifyNoInteractions(logRepository, progressRepository, transport);
+    }
+
+    /**
+     * T25: a node whose startup check has not finished ships nothing, even with a stored
+     * {@code PRIMARY} / {@code READY}; an old primary must not push its log before it has compared
+     * epochs with its peers (docs/thiet-ke.md, section 6 "Khởi động an toàn").
+     */
+    @Test void shipsNothingWhileStartupCheckRuns() {
+        StartupGate gate = new StartupGate(new StartupCheckProperties(true));
+        sender = senderFor("S1", gate, new ImmediateReplicationPolicy());
+        when(nodeState.read()).thenReturn(new NodeState("PRIMARY", 1, 5, 5, "READY"));
+
+        assertEquals(List.of(), sender.activeDestinations());
+        assertFalse(sender.dispatchDestination("S2"));
+        verifyNoInteractions(logRepository, progressRepository, transport, statusProbe);
+
+        gate.open();
+        assertEquals(List.of("S2", "S3"), sender.activeDestinations());
     }
 
     @Test void cutsS2AndS3CallsTo100EventsEvenWhenPolicySelectsMore() {
