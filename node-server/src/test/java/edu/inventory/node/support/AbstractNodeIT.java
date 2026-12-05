@@ -64,8 +64,11 @@ public abstract class AbstractNodeIT {
      */
     protected static final String UNREACHABLE_PEER = "localhost:1";
 
-    /** Connections per Spring test context; keeps all cached contexts together well below max_connections. */
-    private static final int IT_POOL_SIZE = 4;
+    /**
+     * Connections per Spring test context, and per {@link NodeCluster} node; keeps all cached contexts
+     * together well below max_connections.
+     */
+    static final int IT_POOL_SIZE = 4;
 
     @Autowired
     private NodeProperties nodeProperties;
