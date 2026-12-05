@@ -122,6 +122,16 @@ public class NodeStateRepository {
     }
 
     /**
+     * Sets the role and node status decided by the startup check (docs/thiet-ke.md, section 6
+     * "Khởi động an toàn"). Call under {@link #lockForWrite()}; epoch and {@code seq} counters are kept.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void assignRole(String role, String status) {
+        jdbc.update("UPDATE node_state SET role = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE singleton = TRUE",
+                role, status);
+    }
+
+    /**
      * Stores {@code initialRole} only if the node has no role yet (fresh database). Called once at startup
      * by {@code NodeRoleInitializer}; opens its own transaction (see the class comment).
      *
