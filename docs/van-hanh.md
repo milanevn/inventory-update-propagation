@@ -102,7 +102,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
 ## 6. Quy trình xử lý sự cố
 
-Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ. `cli set-delay`, `cli set-batch`, `cli promote` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy`, `Promote` được cài.
+Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `Promote`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ. `cli set-delay`, `cli set-batch` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy` được cài.
 
 | Việc | Lệnh |
 |---|---|
@@ -112,9 +112,9 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.1. S1 sập
 
-1. `cli status`: xác nhận S1 không còn trả lời.
-2. `cli promote`. CLI từ chối nếu vẫn còn node `PRIMARY` trả lời `GetStatus`. Nếu không, CLI chọn node `READY` có `(epoch, last_applied_seq)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4), in lý do chọn, gửi `Promote` kèm epoch đã thấy, rồi in primary mới, epoch mới, `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)).
-3. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
+1. `cli status` (hoặc `.\scripts\cluster-status.ps1`): xác nhận S1 không còn trả lời (`UNAVAILABLE`) và xem ứng viên `READY` có `(epoch, applied)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4).
+2. `cli promote`. CLI từ chối nếu vẫn còn node `PRIMARY` trả lời `GetStatus`. Nếu không, CLI chọn ứng viên, in lý do chọn, gửi `NodeService.Promote` kèm `expected_epoch`, rồi in primary mới, epoch mới (`epoch mod 4` theo node: `S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)).
+3. Kiểm tra lại bằng `cli status` (hoặc `.\scripts\cluster-status.ps1`): ứng viên chuyển sang `role=PRIMARY` ở epoch mới và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START`. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
 
 ### 6.2. S1 và S2 cùng sập
 
