@@ -2,6 +2,7 @@ package edu.inventory.node.recovery;
 
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.EventApplier;
 import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.EventsCommitted;
@@ -9,6 +10,7 @@ import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
 import edu.inventory.node.recovery.PromoteService.PromoteResult;
@@ -69,7 +71,7 @@ class PromoteServiceTest {
         };
         PromoteService service = new PromoteService(
                 new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), applier,
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), publisher);
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), publisher, openGate());
 
         PromoteResult result = service.promote(1);
 
@@ -98,7 +100,8 @@ class PromoteServiceTest {
                 : Optional.empty();
         PromoteService service = new PromoteService(
                 new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class));
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
 
         assertThrows(PromotePreconditionException.class, () -> service.promote(1));
         verify(repo, never()).promoteToPrimary(any(Long.class));
@@ -115,7 +118,8 @@ class PromoteServiceTest {
                 : Optional.empty();
         PromoteService service = new PromoteService(
                 new NodeProperties("S3", "REPLICA", 9103), repo, new EventCodec(), mock(EventApplier.class),
-                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class));
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
 
         PromoteResult result = service.promote(2);
 
@@ -128,7 +132,7 @@ class PromoteServiceTest {
         PromoteService service = new PromoteService(
                 new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
                 id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
-                mock(ApplicationEventPublisher.class));
+                mock(ApplicationEventPublisher.class), openGate());
 
         assertThrows(NodeUnavailableException.class, () -> service.promote(1));
     }
@@ -143,7 +147,7 @@ class PromoteServiceTest {
         PromoteService failingService = new PromoteService(
                 new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
                 failingPeers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
-                mock(ApplicationEventPublisher.class));
+                mock(ApplicationEventPublisher.class), openGate());
         assertThrows(NodeUnavailableException.class, () -> failingService.promote(1));
         verify(repo, never()).promoteToPrimary(any(Long.class));
 
@@ -152,13 +156,31 @@ class PromoteServiceTest {
             PromoteService interruptedService = new PromoteService(
                     new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
                     id -> Optional.empty(), immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
-                    mock(ApplicationEventPublisher.class));
+                    mock(ApplicationEventPublisher.class), openGate());
             assertThrows(NodeUnavailableException.class, () -> interruptedService.promote(1));
             assertTrue(Thread.currentThread().isInterrupted());
             verify(repo, never()).promoteToPrimary(any(Long.class));
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test void rejectsPromoteWithUnavailableWhileStartupGateClosed() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        PeerStatusClient peers = mock(PeerStatusClient.class);
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC),
+                mock(ApplicationEventPublisher.class), new StartupGate(new StartupCheckProperties(true)));
+
+        assertThrows(NodeUnavailableException.class, () -> service.promote(1));
+        verify(repo, never()).read();
+        verify(peers, never()).fetchStatus(any());
+        verify(repo, never()).promoteToPrimary(any(Long.class));
+    }
+
+    private static StartupGate openGate() {
+        return new StartupGate(new StartupCheckProperties(false));
     }
 
     private static TransactionTemplate immediateTx() {

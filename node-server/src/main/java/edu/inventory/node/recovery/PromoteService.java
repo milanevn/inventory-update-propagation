@@ -11,6 +11,7 @@ import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,10 +46,12 @@ public class PromoteService {
     private final TransactionTemplate tx;
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
+    private final StartupGate startupGate;
 
     public PromoteService(NodeProperties properties, NodeStateRepository nodeState, EventCodec codec,
                           EventApplier applier, PeerStatusClient peerStatusClient,
-                          TransactionTemplate tx, Clock clock, ApplicationEventPublisher publisher) {
+                          TransactionTemplate tx, Clock clock, ApplicationEventPublisher publisher,
+                          StartupGate startupGate) {
         this.properties = properties;
         this.nodeState = nodeState;
         this.codec = codec;
@@ -57,13 +60,15 @@ public class PromoteService {
         this.tx = tx;
         this.clock = clock;
         this.publisher = publisher;
+        this.startupGate = startupGate;
     }
 
     /**
-     * Promotes this node if it is a {@code READY} {@code REPLICA} at {@code expectedEpoch} and no active
-     * {@code PRIMARY} of the current or a higher epoch is reachable.
+     * Promotes this node if it is a {@code READY} {@code REPLICA} at {@code expectedEpoch}, startup check has
+     * completed ({@link StartupGate}), and no active {@code PRIMARY} of the current or a higher epoch is reachable.
      */
     public PromoteResult promote(long expectedEpoch) {
+        startupGate.requireOpen();
         int targetMod = epochRemainderFor(properties.id());
         NodeState initial = nodeState.read();
         ensureCandidateEligible(initial, expectedEpoch);
@@ -85,6 +90,7 @@ public class PromoteService {
 
         PromoteResult result = tx.execute(status -> {
             NodeState locked = nodeState.lockForWrite();
+            startupGate.requireOpen();
             ensureCandidateEligible(locked, expectedEpoch);
             if (newEpoch <= locked.epoch()) {
                 throw new PromotePreconditionException("Computed epoch " + newEpoch

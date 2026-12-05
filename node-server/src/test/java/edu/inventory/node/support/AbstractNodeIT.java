@@ -36,6 +36,8 @@ import java.sql.SQLException;
  *   <li>gRPC port: each Spring test context gets its own free port, so IT classes with different
  *       configuration (hence different cached contexts alive at the same time) never compete for
  *       one port. Call the node on {@link #grpcPort()}; never hardcode 9101..9104.</li>
+ *   <li>Connections: those cached contexts each keep a connection pool open, so the pool is capped
+ *       at 4 per context ({@code IT_POOL_SIZE}); every IT class with its own {@code @TestBean} adds one.</li>
  *   <li>Peers: {@code cluster.peers.s1..s4} point to {@link #UNREACHABLE_PEER}, where nobody listens,
  *       so a node under test never sends events to the dev cluster on localhost:9101..9104.</li>
  *   <li>Time: the node reads time only from the {@code java.time.Clock} bean. Tests of time-based
@@ -63,6 +65,9 @@ public abstract class AbstractNodeIT {
      */
     protected static final String UNREACHABLE_PEER = "localhost:1";
 
+    /** Connections per Spring test context; keeps all cached contexts together well below max_connections. */
+    private static final int IT_POOL_SIZE = 4;
+
     @Autowired
     private NodeProperties nodeProperties;
 
@@ -88,13 +93,16 @@ public abstract class AbstractNodeIT {
         registry.add("spring.datasource.url", () -> DB_URL);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
-        // Cached Spring test contexts hold open Hikari pools until JVM exit; keep each small so TEST (100 conns) is never exhausted.
-        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
+        // Every cached context keeps its own pool open; the default (10) times the number of contexts
+        // would exceed PostgreSQL's max_connections (100), and later ITs could not connect at all.
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> IT_POOL_SIZE);
         registry.add("spring.flyway.clean-disabled", () -> "false");
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
         registry.add("node.grpc-port", () -> grpcPort);
         registry.add("replication.worker.auto-startup", () -> "false");
+        // One node without peers: the startup check would wait for them forever (design section 6).
+        registry.add("node.startup-check.enabled", () -> "false");
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }

@@ -19,7 +19,10 @@ node:
   id: ${NODE_ID:S1}
   role: ${NODE_ROLE:PRIMARY}
   grpc-port: ${GRPC_PORT:9101}
-# Peer endpoints (host:port), read by ClusterProperties for replication transport and Promote.
+  # Safe startup (docs/thiet-ke.md section 6): no writes or events until peers have been checked.
+  startup-check:
+    enabled: ${STARTUP_CHECK_ENABLED:true}
+# Peer endpoints (host:port), read by ClusterProperties for replication transport, the startup check and Promote.
 cluster:
   peers:
     s1: ${PEER_S1:localhost:9101}
