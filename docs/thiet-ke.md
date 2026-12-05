@@ -254,7 +254,7 @@ Phải chọn node mới nhất vì chỉ node đó giữ được nhiều lịc
 
 ### Khởi động an toàn
 
-Node vừa khởi động chưa nhận ghi hay sự kiện cho tới khi kiểm tra xong: `ExecuteCommand`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote` trả `UNAVAILABLE`; `GetStatus` vẫn trả lời.
+Node vừa khởi động chưa nhận ghi hay sự kiện cho tới khi kiểm tra xong: `ExecuteCommand`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote` trả `UNAVAILABLE`; `GetStatus` vẫn trả lời. Node cũng không gửi sự kiện đi (không có đích nào), kể cả khi đã lưu `PRIMARY`: primary cũ chưa đối chiếu epoch với peer có thể đẩy sự kiện của epoch đã bị thay cho replica chưa biết epoch mới. Cờ "đang kiểm tra" chỉ giữ trong bộ nhớ, không lưu vào `node_state`: mỗi lần tiến trình khởi động là kiểm tra lại từ đầu, nên crash giữa chừng không để lại cờ cũ.
 
 1. **Cơ sở dữ liệu mới với `NODE_ROLE = PRIMARY`:** chỉ làm primary khi mọi peer trả lời `GetStatus` và đều có `last_applied_seq = 0` (cụm mới tinh). Chưa liên lạc được đủ peer thì chờ và thử lại. Có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` và replay sau khi có primary (mục "Phục hồi dữ liệu").
 2. **Node đã lưu `role = PRIMARY` khởi động lại:** hỏi `GetStatus` các peer. Có peer báo epoch lớn hơn epoch của node thì chuyển sang `REPLICA` và làm theo mục "Primary cũ quay lại". Không có thì tiếp tục làm primary; nếu còn node khác lưu `PRIMARY` với epoch nhỏ hơn, node đó tự hạ khi thấy epoch này (kể cả khi hai node khởi động cùng lúc). Chưa liên lạc được peer nào thì chờ và thử lại.
@@ -291,7 +291,7 @@ Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEven
 | Trạng thái | Khi nào | Phục vụ đọc | Được làm ứng viên promote |
 |---|---|---|---|
 | `READY` | Hoạt động bình thường | Có (dữ liệu có thể chưa mới nhất) | Có |
-| `QUARANTINED` | Kiểm tra bất biến thất bại, hoặc nhận `CONFLICT` | Không (`UNAVAILABLE`) | Không |
+| `QUARANTINED` | Kiểm tra bất biến thất bại, nhận `CONFLICT`, hoặc primary cũ tự hạ thành replica khi khởi động (mục "Khởi động an toàn") | Không (`UNAVAILABLE`) | Không |
 | `RESTORING` | Đang xóa dữ liệu và replay; lưu bền trong `node_state` | Không (`UNAVAILABLE`) | Không |
 
 Chuyển trạng thái: `READY → QUARANTINED → RESTORING → READY`. Replica ở `QUARANTINED` tự chuyển sang `RESTORING` và replay khi liên lạc được primary; primary ở `QUARANTINED` không tự replay (không có nguồn), người vận hành promote node khác. Node chỉ về `READY` khi replay xong và kiểm tra bất biến đạt; thất bại thì quay lại `QUARANTINED`. `GetStatus` luôn trả lời ở mọi trạng thái để người vận hành và CLI biết trạng thái node.

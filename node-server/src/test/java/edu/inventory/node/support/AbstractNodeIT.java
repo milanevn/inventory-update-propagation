@@ -36,6 +36,8 @@ import java.sql.SQLException;
  *   <li>gRPC port: each Spring test context gets its own free port, so IT classes with different
  *       configuration (hence different cached contexts alive at the same time) never compete for
  *       one port. Call the node on {@link #grpcPort()}; never hardcode 9101..9104.</li>
+ *   <li>Connections: those cached contexts each keep a connection pool open, so the pool is capped
+ *       at 4 per context ({@code IT_POOL_SIZE}); every IT class with its own {@code @TestBean} adds one.</li>
  *   <li>Peers: {@code cluster.peers.s1..s4} point to {@link #UNREACHABLE_PEER}, where nobody listens,
  *       so a node under test never sends events to the dev cluster on localhost:9101..9104.</li>
  *   <li>Time: the node reads time only from the {@code java.time.Clock} bean. Tests of time-based
@@ -52,8 +54,7 @@ import java.sql.SQLException;
 @Import(AbstractNodeIT.CleanMigrateConfig.class)
 public abstract class AbstractNodeIT {
 
-    protected static final String DB_URL = "jdbc:postgresql://" + env("TEST_DB_HOST", "localhost") + ":"
-            + env("TEST_DB_PORT", "5549") + "/" + env("TEST_DB_NAME", "inventory");
+    protected static final String DB_URL = databaseUrl(env("TEST_DB_NAME", "inventory"));
     protected static final String DB_USER = env("TEST_DB_USER", "inventory");
     protected static final String DB_PASSWORD = env("TEST_DB_PASSWORD", "local_only_change_me");
 
@@ -62,6 +63,9 @@ public abstract class AbstractNodeIT {
      * never be the gRPC port of another test context, and nothing listens on it on dev machines or CI.
      */
     protected static final String UNREACHABLE_PEER = "localhost:1";
+
+    /** Connections per Spring test context; keeps all cached contexts together well below max_connections. */
+    private static final int IT_POOL_SIZE = 4;
 
     @Autowired
     private NodeProperties nodeProperties;
@@ -88,11 +92,16 @@ public abstract class AbstractNodeIT {
         registry.add("spring.datasource.url", () -> DB_URL);
         registry.add("spring.datasource.username", () -> DB_USER);
         registry.add("spring.datasource.password", () -> DB_PASSWORD);
+        // Every cached context keeps its own pool open; the default (10) times the number of contexts
+        // would exceed PostgreSQL's max_connections (100), and later ITs could not connect at all.
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> IT_POOL_SIZE);
         registry.add("spring.flyway.clean-disabled", () -> "false");
         registry.add("node.id", () -> "S1");
         registry.add("node.role", () -> "PRIMARY");
         registry.add("node.grpc-port", () -> grpcPort);
         registry.add("replication.worker.auto-startup", () -> "false");
+        // One node without peers: the startup check would wait for them forever (design section 6).
+        registry.add("node.startup-check.enabled", () -> "false");
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
@@ -114,12 +123,17 @@ public abstract class AbstractNodeIT {
         }
     }
 
+    /** JDBC URL of database {@code name} on the TEST instance; {@link NodeCluster} uses one database per node. */
+    static String databaseUrl(String name) {
+        return "jdbc:postgresql://" + env("TEST_DB_HOST", "localhost") + ":" + env("TEST_DB_PORT", "5549") + "/" + name;
+    }
+
     private static String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? fallback : value;
     }
 
-    private static int freePort() {
+    static int freePort() {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         } catch (IOException e) {

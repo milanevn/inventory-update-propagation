@@ -15,6 +15,7 @@ import edu.inventory.node.core.NotPrimaryException;
 import edu.inventory.node.core.RejectionCode;
 import edu.inventory.node.core.ProcessedRequestRepository;
 import edu.inventory.node.core.ProcessedRequestRepository.StoredRequest;
+import edu.inventory.node.core.StartupGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -30,7 +31,8 @@ import java.util.UUID;
  * Write path on the primary, in one transaction (docs/thiet-ke.md, section 4 "Ghi tại primary"). Step 1, the
  * format check, is {@link Command#parse}; this service runs steps 2–6:
  * <ol start="2">
- *   <li>lock {@code node_state}; reject unless it is {@code READY} (checked first), then unless it is the primary;</li>
+ *   <li>lock {@code node_state}; reject while the startup check runs ({@link StartupGate}), then unless it is
+ *       {@code READY}, then unless it is the primary;</li>
  *   <li>answer a retried {@code request_id} from {@code processed_requests};</li>
  *   <li>check the command against the data; a rejected command only stores its result and commits;</li>
  *   <li>issue the next {@code seq} under the same lock;</li>
@@ -51,10 +53,11 @@ public class InventoryCommandService {
     private final EventCodec codec;
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
+    private final StartupGate startupGate;
 
     public InventoryCommandService(NodeStateRepository nodeState, ProcessedRequestRepository processedRequests,
                                    InventoryRepository repository, EventApplier applier, EventCodec codec, Clock clock,
-                                   ApplicationEventPublisher publisher) {
+                                   ApplicationEventPublisher publisher, StartupGate startupGate) {
         this.nodeState = nodeState;
         this.processedRequests = processedRequests;
         this.repository = repository;
@@ -62,11 +65,14 @@ public class InventoryCommandService {
         this.codec = codec;
         this.clock = clock;
         this.publisher = publisher;
+        this.startupGate = startupGate;
     }
 
     @Transactional
     public CommandResult execute(Command command) {
         NodeState state = nodeState.lockForWrite();
+        // Checked under the lock, so a write never runs while the startup check is still deciding the role.
+        startupGate.requireOpen();
         // Status before role: a QUARANTINED or RESTORING node answers UNAVAILABLE to every RPC but GetStatus,
         // whatever its role (design section 5).
         NodeUnavailableException.requireReady(state.status());

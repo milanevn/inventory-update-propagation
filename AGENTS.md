@@ -44,7 +44,7 @@ Hệ thống quản lý kho phân tán gồm 4 node S1..S4, replication tự xâ
 - gRPC service mới: Spring bean kế thừa lớp `*ImplBase` sinh từ `.proto`; được đăng ký tự động, không sửa `GrpcServerLifecycle`. Ngoại lệ duy nhất: gắn `ServerInterceptor` kiểm tra token (thiết kế mục 5).
 - Mỗi package tự quản lý repository JDBC của mình; lớp trong `grpc` không chứa SQL hay quy tắc nghiệp vụ. Ngoại lệ: `EventApplier` trong `core` ghi hiệu lực của một sự kiện vào bảng của `inventory`, `policy`, `recovery` (thiết kế mục 3, "Định dạng JSON"); truy vấn đọc được JOIN chỉ đọc `node_state` để trả vị trí của node (`epoch`, `last_applied_seq`) cùng dữ liệu trong một snapshot (FR-07). Chống trùng request (`processed_requests`) đi qua `core.ProcessedRequestRepository`.
 - Đọc thời gian từ bean `java.time.Clock`, không gọi `Instant.now()`.
-- Test: unit test `*Test`; integration test `*IT` kế thừa `AbstractNodeIT`. Mỗi test tự dọn dữ liệu, không phụ thuộc thứ tự. Chính sách trễ test bằng đồng hồ mô phỏng (`MutableClock`), không `sleep`. Test của kịch bản nghiệm thu ghi mã `Txx` trong Javadoc.
+- Test: unit test `*Test`; integration test `*IT` kế thừa `AbstractNodeIT` (một node) hoặc dùng `NodeCluster` (2–4 node). Mỗi test tự dọn dữ liệu, không phụ thuộc thứ tự. Chính sách trễ test bằng đồng hồ mô phỏng (`MutableClock`), không `sleep`. Test của kịch bản nghiệm thu ghi mã `Txx` trong Javadoc.
 - Nhánh tạo từ `main`, tên theo bảng trong `CONTRIBUTING.md` mục 2: `feature/<module>-<mo-ta>`, `contract/<mo-ta>`, `fix/<module>-<mo-ta>`, `test/<mo-ta>`, `ops/<mo-ta>`, `docs/<mo-ta>`. Commit theo Conventional Commits, scope là tên module; phần mô tả commit viết bằng tiếng Việt.
 
 ## Lệnh thường dùng
