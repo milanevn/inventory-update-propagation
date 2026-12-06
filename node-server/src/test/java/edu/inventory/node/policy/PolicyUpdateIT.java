@@ -1,5 +1,8 @@
 package edu.inventory.node.policy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.PolicyType;
 import edu.inventory.contracts.v1.PolicyUpdateRequest;
@@ -10,6 +13,14 @@ import edu.inventory.domain.ReplicationTransport.DeliveryReceipt;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.EventApplier;
+import edu.inventory.node.core.EventCodec;
+import edu.inventory.node.core.InvalidRequestException;
+import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.ProcessedRequestRepository;
+import edu.inventory.node.core.StartupGate;
+import edu.inventory.node.config.StartupCheckProperties;
+import edu.inventory.node.grpc.InventoryGrpcService;
 import edu.inventory.node.core.PolicyParameter;
 import edu.inventory.node.inventory.Command;
 import edu.inventory.node.inventory.InventoryCommandService;
@@ -27,9 +38,12 @@ import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.convention.TestBean;
 
 import java.time.Clock;
@@ -42,12 +56,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Future;
+import java.util.concurrent.ExecutorService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
-/** Runtime policy update, idempotency and range validation (TV3-04). */
+/** T19 – Runtime policy update acceptance scenarios. */
 class PolicyUpdateIT extends AbstractNodeIT {
     private static final Instant T19_START = Instant.parse("2026-12-05T00:00:00Z");
 
@@ -62,6 +81,12 @@ class PolicyUpdateIT extends AbstractNodeIT {
     @Autowired ReplicationPolicyRegistry policies;
     @Autowired RetryBackoff retryBackoff;
     @Autowired ApplicationEventPublisher publisher;
+    @Autowired StartupGate startupGate;
+    @Autowired ProcessedRequestRepository processedRequests;
+    @Autowired PolicyConfigurationRepository configuration;
+    @Autowired EventApplier applier;
+    @Autowired EventCodec codec;
+    @Autowired PlatformTransactionManager transactionManager;
 
     static Clock simulatedClock() {
         return new MutableClock(T19_START, ZoneOffset.UTC);
@@ -131,9 +156,10 @@ class PolicyUpdateIT extends AbstractNodeIT {
 
         RecordingTransport transport = new RecordingTransport(true, clock);
         ReplicationSender sender = sender("S2", "REPLICA", transport);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var dispatch = executor.submit(() -> sender.dispatchDestination("S4"));
-            transport.awaitFirstCall();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> dispatch = executor.submit(() -> sender.dispatchDestination("S4"));
+        try {
+            assertTrue(transport.awaitFirstCall(10, TimeUnit.SECONDS), "S4 transport should hold the first batch");
             List<List<Long>> whileInFlight = transport.sequences();
             assertEquals(List.of(List.of(1L, 2L, 3L)), whileInFlight);
 
@@ -150,7 +176,12 @@ class PolicyUpdateIT extends AbstractNodeIT {
             createBusiness("T19-S4-7");
             createBusiness("T19-S4-8");
             transport.releaseFirstCall();
-            dispatch.get();
+            dispatch.get(10, TimeUnit.SECONDS);
+        } finally {
+            transport.releaseFirstCall();
+            if (!dispatch.isDone()) dispatch.cancel(true);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "S4 dispatch executor should stop");
         }
 
         List<List<EventEnvelope>> batches = transport.batches();
@@ -173,7 +204,7 @@ class PolicyUpdateIT extends AbstractNodeIT {
         };
         return new ReplicationSender(new NodeProperties(nodeId, role, grpcPort()), cluster, nodeState,
                 logRepository, progressRepository, policies, transport, unexpectedProbe, retryBackoff,
-                clock, publisher);
+                clock, publisher, startupGate);
     }
 
     private static List<Long> sequences(List<EventEnvelope> events) {
@@ -203,7 +234,8 @@ class PolicyUpdateIT extends AbstractNodeIT {
             if (holdFirstCall && shouldHold.compareAndSet(true, false)) {
                 firstCallEntered.countDown();
                 try {
-                    releaseFirstCall.await();
+                    if (!releaseFirstCall.await(10, TimeUnit.SECONDS))
+                        throw new IllegalStateException("test transport was not released");
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("interrupted while holding the test transport", error);
@@ -212,8 +244,8 @@ class PolicyUpdateIT extends AbstractNodeIT {
             return new DeliveryReceipt(ApplyCode.APPLIED, senderEpoch, batch.getLast().seq(), "accepted");
         }
 
-        private void awaitFirstCall() throws InterruptedException {
-            firstCallEntered.await();
+        private boolean awaitFirstCall(long timeout, TimeUnit unit) throws InterruptedException {
+            return firstCallEntered.await(timeout, unit);
         }
 
         private void releaseFirstCall() {
@@ -248,7 +280,7 @@ class PolicyUpdateIT extends AbstractNodeIT {
         assertEquals(0, jdbc.queryForObject("SELECT delay_seconds FROM replication_policy", Integer.class));
         assertEquals(1, nodeState.read().lastIssuedSeq());
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidRequestException.class,
                 () -> updates.update(requestId, PolicyParameter.DELAY_SECONDS, 1));
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
     }
@@ -289,9 +321,9 @@ class PolicyUpdateIT extends AbstractNodeIT {
 
     @Test
     void invalidValuesAndUnavailableOrReplicaNodesDoNotWriteEvents() {
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidRequestException.class,
                 () -> updates.update(UUID.randomUUID(), PolicyParameter.DELAY_SECONDS, -1));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidRequestException.class,
                 () -> updates.update(UUID.randomUUID(), PolicyParameter.BATCH_SIZE, 101));
 
         jdbc.update("UPDATE node_state SET role = 'REPLICA' WHERE singleton = TRUE");
@@ -304,13 +336,51 @@ class PolicyUpdateIT extends AbstractNodeIT {
     }
 
     @Test
+    void closedStartupGateRejectsPolicyUpdateWithoutPersistingOrPublishing() {
+        ApplicationEventPublisher gatedPublisher = mock(ApplicationEventPublisher.class);
+        PolicyUpdateService gatedUpdates = new PolicyUpdateService(nodeState, processedRequests, configuration,
+                applier, codec, clock, gatedPublisher, new StartupGate(new StartupCheckProperties(true)));
+
+        assertThrows(NodeUnavailableException.class, () -> new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> gatedUpdates.update(UUID.randomUUID(), PolicyParameter.BATCH_SIZE, 4)));
+
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM processed_requests", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT config_version FROM replication_policy WHERE singleton = TRUE", Integer.class));
+        assertEquals(0, nodeState.read().lastIssuedSeq());
+        verifyNoInteractions(gatedPublisher);
+    }
+
+    @Test
     void grpcUpdatePolicyMapsValidationAndNodeStateErrors() {
         ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
         try {
             var client = NodeServiceGrpc.newBlockingStub(channel);
-            var accepted = client.updatePolicy(request(PolicyType.DELAY_SECONDS, 3600));
+            PolicyUpdateRequest malformedId = request(PolicyType.DELAY_SECONDS, 3600).toBuilder()
+                    .setAdminRequestId("1-1-1-1-1").build();
+            StatusRuntimeException invalidId = assertThrows(StatusRuntimeException.class,
+                    () -> client.updatePolicy(malformedId));
+            assertEquals(Status.Code.INVALID_ARGUMENT, invalidId.getStatus().getCode());
+
+            PolicyUpdateRequest unknownType = request(PolicyType.DELAY_SECONDS, 3600).toBuilder()
+                    .setPolicyTypeValue(99).build();
+            StatusRuntimeException invalidType = assertThrows(StatusRuntimeException.class,
+                    () -> client.updatePolicy(unknownType));
+            assertEquals(Status.Code.INVALID_ARGUMENT, invalidType.getStatus().getCode());
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
+
+            UUID requestId = UUID.randomUUID();
+            PolicyUpdateRequest validRequest = request(PolicyType.DELAY_SECONDS, 3600).toBuilder()
+                    .setAdminRequestId(requestId.toString()).build();
+            var accepted = client.updatePolicy(validRequest);
             assertTrue(accepted.getAccepted());
             assertEquals(2, accepted.getConfigurationVersion());
+
+            PolicyUpdateRequest duplicateDifferentPayload = validRequest.toBuilder().setNewValue(3599).build();
+            StatusRuntimeException duplicate = assertThrows(StatusRuntimeException.class,
+                    () -> client.updatePolicy(duplicateDifferentPayload));
+            assertEquals(Status.Code.INVALID_ARGUMENT, duplicate.getStatus().getCode());
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
 
             StatusRuntimeException invalid = assertThrows(StatusRuntimeException.class,
                     () -> client.updatePolicy(request(PolicyType.BATCH_SIZE, 101)));
@@ -329,6 +399,35 @@ class PolicyUpdateIT extends AbstractNodeIT {
             channel.shutdownNow();
         }
         assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
+    }
+
+    @Test
+    void malformedStoredPolicyResponseReturnsInternalAndLogsTheCorruption() {
+        UUID requestId = UUID.randomUUID();
+        PolicyUpdateRequest request = request(PolicyType.DELAY_SECONDS, 12).toBuilder()
+                .setAdminRequestId(requestId.toString()).build();
+        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        Logger logger = (Logger) LoggerFactory.getLogger(InventoryGrpcService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var client = NodeServiceGrpc.newBlockingStub(channel);
+            assertTrue(client.updatePolicy(request).getAccepted());
+            jdbc.update("UPDATE processed_requests SET response_payload = '{}'::jsonb WHERE request_id = ?", requestId);
+
+            StatusRuntimeException corrupted = assertThrows(StatusRuntimeException.class,
+                    () -> client.updatePolicy(request));
+            assertEquals(Status.Code.INTERNAL, corrupted.getStatus().getCode());
+            assertTrue(appender.list.stream().anyMatch(event -> event.getLevel().toString().equals("ERROR")
+                    && event.getFormattedMessage().equals("unexpected error")
+                    && event.getThrowableProxy() != null
+                    && event.getThrowableProxy().getClassName().equals(IllegalStateException.class.getName())));
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
+        } finally {
+            logger.detachAppender(appender);
+            channel.shutdownNow();
+        }
     }
 
     private static PolicyUpdateRequest request(PolicyType type, int value) {

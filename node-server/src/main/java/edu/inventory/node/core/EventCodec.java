@@ -192,11 +192,11 @@ public class EventCodec {
             PolicyResultJson stored = json.readValue(responsePayload, PolicyResultJson.class);
             if (stored.accepted() == null || !stored.accepted() || stored.configurationVersion() == null
                     || stored.configurationVersion() < 1) {
-                throw new IllegalArgumentException("Invalid policy response_payload: " + responsePayload);
+                throw new IllegalStateException("Invalid policy response_payload: " + responsePayload);
             }
             return new PolicyUpdateResult(stored.accepted(), stored.configurationVersion());
         } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Invalid policy response_payload: " + responsePayload, e);
+            throw new IllegalStateException("Invalid policy response_payload: " + responsePayload, e);
         }
     }
 

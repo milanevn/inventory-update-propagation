@@ -140,7 +140,6 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
         Status status = switch (error) {
             case StatusRuntimeException e -> e.getStatus();
             case InvalidRequestException e -> Status.INVALID_ARGUMENT.withDescription(e.getMessage());
-            case IllegalArgumentException e -> Status.INVALID_ARGUMENT.withDescription(e.getMessage());
             case ProductNotFoundException e -> Status.NOT_FOUND.withDescription(e.getMessage());
             case NotPrimaryException e -> Status.FAILED_PRECONDITION.withDescription(e.getMessage());
             case NodeUnavailableException e -> Status.UNAVAILABLE.withDescription(e.getMessage());

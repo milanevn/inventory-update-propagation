@@ -9,21 +9,21 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.PolicyParameter;
+import edu.inventory.node.core.RequestId;
 import edu.inventory.node.policy.PolicyUpdateService;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /** NodeService status and runtime policy update RPCs. Promote is not implemented yet. */
 @Service
 public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
     private static final Logger log = LoggerFactory.getLogger(NodeStatusService.class);
-    private static final Pattern UUID_PATTERN = Pattern.compile("(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$");
 
     private final NodeProperties properties;
     private final NodeStateRepository nodeState;
@@ -63,16 +63,9 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
             PolicyParameter parameter = switch (request.getPolicyType()) {
                 case DELAY_SECONDS -> PolicyParameter.DELAY_SECONDS;
                 case BATCH_SIZE -> PolicyParameter.BATCH_SIZE;
-                default -> throw new IllegalArgumentException("policy_type is required");
+                default -> throw new edu.inventory.node.core.InvalidRequestException("policy_type is required");
             };
-            UUID requestId;
-            try {
-                String value = request.getAdminRequestId();
-                if (!UUID_PATTERN.matcher(value).matches()) throw new IllegalArgumentException();
-                requestId = UUID.fromString(value);
-            } catch (IllegalArgumentException error) {
-                throw new IllegalArgumentException("admin_request_id must be a UUID", error);
-            }
+            UUID requestId = RequestId.parse(request.getAdminRequestId(), "admin_request_id");
             var result = policyUpdates.update(requestId, parameter, request.getNewValue());
             responseObserver.onNext(PolicyUpdateReply.newBuilder()
                     .setAccepted(result.accepted())
@@ -81,7 +74,14 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
                     .build());
             responseObserver.onCompleted();
         } catch (RuntimeException error) {
-            responseObserver.onError(InventoryGrpcService.toStatus(error));
+            responseObserver.onError(toPolicyStatus(error));
         }
+    }
+
+    private static StatusRuntimeException toPolicyStatus(RuntimeException error) {
+        if (error instanceof edu.inventory.node.core.InvalidRequestException) {
+            return Status.INVALID_ARGUMENT.withDescription(error.getMessage()).asRuntimeException();
+        }
+        return InventoryGrpcService.toStatus(error);
     }
 }

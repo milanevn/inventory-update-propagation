@@ -146,9 +146,9 @@ psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT config_version, d
 psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT seq, payload FROM operation_log WHERE operation_type = 'POLICY_CHANGE' ORDER BY seq DESC LIMIT 5"
 ```
 
-Chạy lại hai lệnh trên với cổng 5542, 5543 và 5544. `configurationVersion` và lịch sử `POLICY_CHANGE` giống nhau xác nhận thay đổi đã tới node; đối chiếu `delay_seconds` và `batch_size` trên cả bốn node. Khi giảm delay, S3 vẫn giữ thứ tự `seq`: sự kiện mới đã đủ hạn sẽ chờ sự kiện cũ nếu sự kiện cũ chưa đủ hạn.
+Chạy lại hai lệnh trên với cổng 5542, 5543 và 5544. `POLICY_CHANGE` được lan truyền theo policy riêng: S1/S2 có thể nhận trước, S3 nhận sau delay và S4 nhận khi đủ batch sự kiện nghiệp vụ. Vì vậy version trên S3/S4 có thể thấp hơn tạm thời; ví dụ S1/S2 ở version 4 trong khi S4 còn version 1 là bình thường khi batch chưa đủ. Đối chiếu lại sau khi các tuyến bắt kịp thay vì yêu cầu cả bốn node cùng version ngay lập tức. Khi giảm delay, S3 vẫn giữ thứ tự `seq`: sự kiện mới đã đủ hạn sẽ chờ sự kiện cũ nếu sự kiện cũ chưa đủ hạn.
 
-Lỗi `INVALID_ARGUMENT` biểu thị giá trị ngoài khoảng (delay 0..3600, batch 1..100) hoặc `admin_request_id` sai định dạng. `FAILED_PRECONDITION` biểu thị node nhận lệnh không phải primary; gửi lại lệnh tới primary hiện tại (CLI thường tự tìm primary). `UNAVAILABLE` biểu thị node chưa `READY` hoặc database không truy cập được; kiểm tra `cli status`, PostgreSQL và tiến trình phục hồi. Thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền).
+Lỗi `INVALID_ARGUMENT` biểu thị giá trị ngoài khoảng (delay 0..3600, batch 1..100), `policy_type` không xác định, `admin_request_id` sai định dạng hoặc ID đã dùng với nội dung khác. `FAILED_PRECONDITION` biểu thị node nhận lệnh không phải primary; gửi lại lệnh tới primary hiện tại (CLI thường tự tìm primary). `UNAVAILABLE` biểu thị startup check chưa mở `StartupGate`, node chưa `READY` hoặc database không truy cập được; kiểm tra `cli status`, PostgreSQL và tiến trình phục hồi. Thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền).
 
 ## 7. Lỗi thường gặp
 

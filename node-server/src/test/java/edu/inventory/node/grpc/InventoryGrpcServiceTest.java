@@ -22,6 +22,7 @@ class InventoryGrpcServiceTest {
         assertEquals(Status.Code.FAILED_PRECONDITION, code(new NotPrimaryException("x")));
         assertEquals(Status.Code.UNAVAILABLE, code(new NodeUnavailableException("x")));
         assertEquals(Status.Code.INTERNAL, code(new IllegalStateException("bug")));
+        assertEquals(Status.Code.INTERNAL, code(new IllegalArgumentException("unexpected bug")));
     }
 
     /**
