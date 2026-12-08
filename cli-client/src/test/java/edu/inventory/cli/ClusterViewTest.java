@@ -51,6 +51,31 @@ class ClusterViewTest {
         assertTrue(assertInstanceOf(PromotePlan.Refused.class, plan).reason().contains("S1"));
     }
 
+    @Test void quarantinedPrimaryDoesNotBlockPromoteButIsReportedAsLeftOut() {
+        PromotePlan plan = ClusterView.planPromote(List.of(
+                node("S1", "PRIMARY", 1, 12, "QUARANTINED"),
+                node("S2", "REPLICA", 1, 10, "READY"),
+                node("S3", "REPLICA", 1, 9, "READY")));
+
+        PromotePlan.Candidate candidate = assertInstanceOf(PromotePlan.Candidate.class, plan);
+        assertEquals("S2", candidate.node().reply().getNodeId());
+        assertTrue(candidate.reason().contains("WARNING") && candidate.reason().contains("S1(epoch=1, applied=12)"));
+    }
+
+    @Test void readyPrimaryWithLowerEpochDoesNotBlockPromote() {
+        PromotePlan plan = ClusterView.planPromote(List.of(
+                node("S1", "PRIMARY", 1, 12, "READY"),
+                node("S2", "REPLICA", 6, 14, "READY")));
+
+        assertEquals("S2", assertInstanceOf(PromotePlan.Candidate.class, plan).node().reply().getNodeId());
+    }
+
+    @Test void restoringPrimaryDoesNotBlockPromote() {
+        assertInstanceOf(PromotePlan.Candidate.class, ClusterView.planPromote(List.of(
+                node("S1", "PRIMARY", 1, 12, "RESTORING"),
+                node("S2", "REPLICA", 1, 12, "READY"))));
+    }
+
     @Test void promotePicksHighestEpochThenSeqAmongReadyNodes() {
         PromotePlan plan = ClusterView.planPromote(List.of(
                 TargetStatus.failure("host:9101", "UNAVAILABLE"),

@@ -41,20 +41,23 @@ final class ClusterView {
     }
 
     sealed interface PromotePlan {
-        /** A PRIMARY still answers GetStatus: promoting now would create a second primary. */
+        /** A serving primary (PRIMARY, READY, highest epoch) still answers: promoting now would create a second one. */
         record Refused(String reason) implements PromotePlan { }
 
         record Candidate(TargetStatus node, String reason) implements PromotePlan { }
     }
 
     static PromotePlan planPromote(List<TargetStatus> statuses) {
-        List<TargetStatus> primaries = statuses.stream()
+        long highestEpoch = statuses.stream().filter(TargetStatus::isSuccess)
+                .mapToLong(s -> s.reply().getEpoch()).max().orElse(0);
+        List<TargetStatus> serving = statuses.stream()
                 .filter(TargetStatus::isSuccess)
-                .filter(s -> "PRIMARY".equals(s.reply().getRole()))
+                .filter(s -> "PRIMARY".equals(s.reply().getRole()) && "READY".equals(s.reply().getStatus()))
+                .filter(s -> s.reply().getEpoch() >= highestEpoch)
                 .toList();
-        if (!primaries.isEmpty()) {
-            return new PromotePlan.Refused("primary still answers GetStatus: " + describe(primaries)
-                    + "; promote only after the primary is down");
+        if (!serving.isEmpty()) {
+            return new PromotePlan.Refused("a serving primary answers GetStatus: " + describe(serving)
+                    + "; promote only after the primary is down or no longer READY");
         }
         List<TargetStatus> ready = statuses.stream()
                 .filter(TargetStatus::isSuccess)
@@ -76,6 +79,14 @@ final class ClusterView {
             reason.append("; not eligible: ").append(excluded.stream()
                     .map(s -> s.isSuccess() ? id(s) + " " + s.reply().getStatus() : s.target() + " no answer")
                     .collect(Collectors.joining(", ")));
+        }
+        List<TargetStatus> behind = statuses.stream().filter(TargetStatus::isSuccess)
+                .filter(s -> !"READY".equals(s.reply().getStatus()))
+                .filter(s -> PROMOTE_ORDER.compare(s, best) < 0)
+                .toList();
+        if (!behind.isEmpty()) {
+            reason.append("; WARNING events of these nodes are not replicated and will be left out: ")
+                    .append(describe(behind));
         }
         return new PromotePlan.Candidate(best, reason.toString());
     }

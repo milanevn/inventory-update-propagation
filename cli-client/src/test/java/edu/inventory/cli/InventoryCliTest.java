@@ -185,7 +185,7 @@ class InventoryCliTest {
 
         assertEquals(InventoryCli.FAILED, code);
         assertTrue(s2.promotes.isEmpty());
-        assertTrue(err().contains("promote refused: primary still answers GetStatus"), err());
+        assertTrue(err().contains("promote refused: a serving primary answers GetStatus"), err());
     }
 
     @Test void promoteSendsTheCandidateEpochAndReports() throws Exception {

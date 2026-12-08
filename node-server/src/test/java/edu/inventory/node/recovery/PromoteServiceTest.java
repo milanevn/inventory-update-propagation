@@ -66,7 +66,8 @@ class PromoteServiceTest {
         EventApplier applier = mock(EventApplier.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         PeerStatusClient peers = id -> switch (id) {
-            case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 2, 0, 10, "READY"));
+            case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 1, 0, 10, "READY"));
+            case "S4" -> Optional.of(new PeerStatus("S4", "REPLICA", 2, 0, 10, "RESTORING"));
             default -> Optional.empty();
         };
         PromoteService service = new PromoteService(
