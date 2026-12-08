@@ -31,5 +31,6 @@ class ClusterPropertiesTest {
         assertThrows(IllegalArgumentException.class, () -> new ClusterProperties(Map.of("s2", "localhost")));
         assertThrows(IllegalArgumentException.class, () -> new ClusterProperties(Map.of("s2", ":9102")));
         assertThrows(IllegalArgumentException.class, () -> new ClusterProperties(Map.of("s2", "localhost:abc")));
+        assertThrows(IllegalArgumentException.class, () -> new ClusterProperties(Map.of("s2", " ")));
     }
 }

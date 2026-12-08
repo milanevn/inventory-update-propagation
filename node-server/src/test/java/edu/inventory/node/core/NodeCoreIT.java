@@ -194,6 +194,37 @@ class NodeCoreIT extends AbstractNodeIT {
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM operation_log", Long.class));
     }
 
+    @Test void promoteToPrimaryAlignsCountersAndAllowsIssuingNextSeq() {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+
+        IssuedSeq startSeq = tx.execute(status -> {
+            nodeState.lockForWrite();
+            nodeState.promoteToPrimary(2);
+            return nodeState.issueNextSeq();
+        });
+
+        assertEquals(new IssuedSeq(2, 5), startSeq);
+        NodeState state = nodeState.read();
+        assertEquals("PRIMARY", state.role());
+        assertEquals(2L, state.epoch());
+        assertEquals(5L, state.lastIssuedSeq());
+        assertEquals(5L, state.lastAppliedSeq());
+    }
+
+    @Test void promoteToPrimaryRejectsNonReadyOrAlreadyPrimaryOrLowerEpoch() {
+        assertThrows(IllegalStateException.class,
+                () -> tx.executeWithoutResult(status -> nodeState.promoteToPrimary(2)));
+
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 2, status = 'QUARANTINED' WHERE singleton = TRUE");
+        assertThrows(IllegalStateException.class,
+                () -> tx.executeWithoutResult(status -> nodeState.promoteToPrimary(3)));
+
+        jdbc.update("UPDATE node_state SET status = 'READY' WHERE singleton = TRUE");
+        assertThrows(IllegalStateException.class,
+                () -> tx.executeWithoutResult(status -> nodeState.promoteToPrimary(2)));
+    }
+
     @Test void advanceEpochOnlyMovesForwardAndMarkQuarantinedUpdatesStatus() {
         tx.executeWithoutResult(status -> {
             nodeState.lockForWrite();
@@ -211,6 +242,7 @@ class NodeCoreIT extends AbstractNodeIT {
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.lockForWrite());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.issueNextSeq());
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.markApplied(1));
+        assertThrows(IllegalTransactionStateException.class, () -> nodeState.promoteToPrimary(2));
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.advanceEpoch(2));
         assertThrows(IllegalTransactionStateException.class, () -> nodeState.markQuarantined());
         assertThrows(IllegalTransactionStateException.class,
