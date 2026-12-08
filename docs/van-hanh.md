@@ -50,7 +50,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `NODE_ID` | Định danh node | `S1` |
 | `NODE_ROLE` | Vai trò ban đầu, `PRIMARY` hoặc `REPLICA`; chỉ dùng khi cơ sở dữ liệu của node còn mới. `PRIMARY` chỉ có hiệu lực khi cụm mới tinh: mọi peer trả lời và đều ở `seq` 0; có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` (thiết kế mục 6 "Khởi động an toàn"). Sau đó vai trò lưu trong `node_state` | `PRIMARY` |
 | `GRPC_PORT` | Cổng gRPC, bind trên mọi interface | `9101` |
-| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
+| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `UpdatePolicy`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | Cơ sở dữ liệu của node | `localhost`, `5541`, `inventory` |
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
@@ -102,7 +102,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
 ## 6. Quy trình xử lý sự cố
 
-Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `Promote`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ. `cli set-delay`, `cli set-batch` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy` được cài.
+Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `UpdatePolicy`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `Promote`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ.
 
 | Việc | Lệnh |
 |---|---|
@@ -130,7 +130,25 @@ Node bị cách ly khi kiểm tra bất biến thất bại; phục hồi bằng
 
 ### 6.5. Đổi `delaySeconds` hoặc `batchSize` khi đang chạy
 
-`cli set-delay <0..3600>` hoặc `cli set-batch <1..100>`; CLI gửi tới primary. Giá trị mới áp dụng cho sự kiện mới và từ lô kế tiếp (thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền)).
+Các lệnh đã có trong CLI và tự tìm primary qua `GetStatus`:
+
+```powershell
+java -jar cli-client/target/cli-client.jar set-delay 5
+java -jar cli-client/target/cli-client.jar set-batch 10
+```
+
+Ví dụ đổi delay từ 30 xuống 5 giây: `cli set-delay 5`. Ví dụ đổi cỡ lô: `cli set-batch 10`. CLI in `request_id` và `configuration_version`; lưu `request_id` nếu cần gửi lại, có thể thêm `--request-id <uuid>` vào đúng lệnh trên. Cùng ID và cùng nội dung trả kết quả đã lưu, không tạo sự kiện thứ hai. Policy mới chỉ áp dụng theo lịch sử từ các sự kiện sau `POLICY_CHANGE`; batch S4 đã chọn và đang gửi giữ nguyên các thành viên theo cỡ lô cũ, batch tiếp theo mới dùng `batchSize` mới.
+
+Kiểm tra cấu hình đang có hiệu lực và phiên bản trên từng node bằng PostgreSQL (S1..S4 lần lượt dùng cổng 5541..5544):
+
+```powershell
+psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT config_version, delay_seconds, batch_size FROM replication_policy WHERE singleton = TRUE"
+psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT seq, payload FROM operation_log WHERE operation_type = 'POLICY_CHANGE' ORDER BY seq DESC LIMIT 5"
+```
+
+Chạy lại hai lệnh trên với cổng 5542, 5543 và 5544. `POLICY_CHANGE` được lan truyền theo policy riêng: S1/S2 có thể nhận trước, S3 nhận sau delay và S4 nhận khi đủ batch sự kiện nghiệp vụ. Vì vậy version trên S3/S4 có thể thấp hơn tạm thời; ví dụ S1/S2 ở version 4 trong khi S4 còn version 1 là bình thường khi batch chưa đủ. Đối chiếu lại sau khi các tuyến bắt kịp thay vì yêu cầu cả bốn node cùng version ngay lập tức. Khi giảm delay, S3 vẫn giữ thứ tự `seq`: sự kiện mới đã đủ hạn sẽ chờ sự kiện cũ nếu sự kiện cũ chưa đủ hạn.
+
+Lỗi `INVALID_ARGUMENT` biểu thị giá trị ngoài khoảng (delay 0..3600, batch 1..100), `policy_type` không xác định, `admin_request_id` sai định dạng hoặc ID đã dùng với nội dung khác. `FAILED_PRECONDITION` biểu thị node nhận lệnh không phải primary; gửi lại lệnh tới primary hiện tại (CLI thường tự tìm primary). `UNAVAILABLE` biểu thị startup check chưa mở `StartupGate`, node chưa `READY` hoặc database không truy cập được; kiểm tra `cli status`, PostgreSQL và tiến trình phục hồi. Thiết kế: [Ba chính sách lan truyền](thiet-ke.md#ba-chính-sách-lan-truyền).
 
 ## 7. Lỗi thường gặp
 

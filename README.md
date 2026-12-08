@@ -21,7 +21,7 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, `NodeService.Promote`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService` (`ApplyEvents` và `FetchEvents` phục vụ replay theo chính sách nhận của node yêu cầu), transport gRPC và worker gửi theo con trỏ (mỗi đích một luồng) có retry backoff lưu bền, lấy bù khi thiếu sự kiện hoặc replica lùi tiến độ, và chọn đích/đặt con trỏ theo `epoch_history`. Worker tích hợp `ReplicationPolicyRegistry`: S1 → S2 nhận replication ngay; S1 → S3 nhận event sau `delaySeconds` (mặc định 5 giây); S2 → S4 nhận theo lô đủ `batchSize` sự kiện nghiệp vụ. `UpdatePolicy` và phục hồi tự động chưa được cài.
+**Tình trạng triển khai:** các ý trên là thiết kế đích. Hiện chạy được `NodeService.GetStatus`, `NodeService.UpdatePolicy`, `NodeService.Promote`, phần nền dùng chung (schema, khóa và cấp `seq`, ghi và áp dụng sự kiện), `InventoryService` (`ExecuteCommand` ghi tại primary, `GetInventory`, `ListInventory` ở mọi node), `ReplicationService` (`ApplyEvents` và `FetchEvents` phục vụ replay theo chính sách nhận của node yêu cầu), transport gRPC và worker gửi theo con trỏ (mỗi đích một luồng) có retry backoff lưu bền, lấy bù khi thiếu sự kiện hoặc replica lùi tiến độ, và chọn đích/đặt con trỏ theo `epoch_history`. Worker tích hợp `ReplicationPolicyRegistry`: S1 → S2 nhận replication ngay; S1 → S3 nhận event sau `delaySeconds` (mặc định 5 giây); S2 → S4 nhận theo lô đủ `batchSize` sự kiện nghiệp vụ. Phục hồi tự động chưa được cài.
 
 ## Yêu cầu
 
@@ -77,7 +77,7 @@ java -jar $cli promote                         # đưa node mới nhất lên pr
 - Địa chỉ node lấy từ `PEER_S1` … `PEER_S4` (mặc định `localhost:9101` … `localhost:9104`). `status` nhận thêm danh sách `host:port` nếu muốn hỏi node khác.
 - Mã thoát: `0` thành công, `1` lỗi (kể cả khi có node không trả lời), `2` sai cú pháp.
 
-Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory`, `promote` đã chạy với server; `set-delay`, `set-batch` nhận `UNIMPLEMENTED` cho tới khi `UpdatePolicy` được cài (xem "Tình trạng triển khai").
+Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory`, `set-delay`, `set-batch`, `promote` đã chạy với server (xem "Tình trạng triển khai").
 
 Cổng, biến môi trường, quản lý cụm, triển khai trên 4 máy và quy trình xử lý sự cố: [docs/van-hanh.md](docs/van-hanh.md).
 

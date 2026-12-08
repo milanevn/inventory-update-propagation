@@ -47,6 +47,19 @@ class DelayedReplicationPolicyTest {
     }
 
     @Test
+    void reducingDelayDoesNotLetNewDueEventsPassAnOlderNotDueEvent() {
+        List<CommittedEvent> candidates = List.of(
+                policyEvent(1, 30, COMMITTED), event(2, COMMITTED),
+                policyEvent(3, 5, COMMITTED), event(4, COMMITTED));
+        DelayedReplicationPolicy policy = policy(candidates.stream()
+                .map(CommittedEvent::envelope)
+                .filter(event -> event.type() == EventType.POLICY_CHANGE).toList());
+
+        assertEquals(List.of(1L), seqs(policy.selectBatch(0, candidates, COMMITTED.plusSeconds(6))));
+        assertEquals(List.of(1L, 2L, 3L, 4L), seqs(policy.selectBatch(0, candidates, COMMITTED.plusSeconds(30))));
+    }
+
+    @Test
     void firstNotDueEventBlocksLaterEvents() {
         DelayedReplicationPolicy policy = policy(List.of());
         List<CommittedEvent> candidates = List.of(

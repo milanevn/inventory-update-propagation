@@ -3,16 +3,22 @@ package edu.inventory.node.grpc;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
+import edu.inventory.contracts.v1.PolicyUpdateReply;
+import edu.inventory.contracts.v1.PolicyUpdateRequest;
 import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.PolicyParameter;
+import edu.inventory.node.core.RequestId;
+import edu.inventory.node.policy.PolicyUpdateService;
 import edu.inventory.node.recovery.PromoteService;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
 import edu.inventory.node.recovery.PromoteService.PromoteResult;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,18 +26,23 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 
-/** NodeService.GetStatus and NodeService.Promote. UpdatePolicy is not implemented yet (returns UNIMPLEMENTED). */
+import java.util.UUID;
+
+/** NodeService.GetStatus, NodeService.UpdatePolicy and NodeService.Promote. */
 @Service
 public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
     private static final Logger log = LoggerFactory.getLogger(NodeStatusService.class);
 
     private final NodeProperties properties;
     private final NodeStateRepository nodeState;
+    private final PolicyUpdateService policyUpdates;
     private final PromoteService promoteService;
 
-    public NodeStatusService(NodeProperties properties, NodeStateRepository nodeState, PromoteService promoteService) {
+    public NodeStatusService(NodeProperties properties, NodeStateRepository nodeState,
+                             PolicyUpdateService policyUpdates, PromoteService promoteService) {
         this.properties = properties;
         this.nodeState = nodeState;
+        this.policyUpdates = policyUpdates;
         this.promoteService = promoteService;
     }
 
@@ -55,6 +66,34 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
                 .setStatus(state.status())
                 .build());
         responseObserver.onCompleted();
+    }
+
+    @Override
+    public void updatePolicy(PolicyUpdateRequest request, StreamObserver<PolicyUpdateReply> responseObserver) {
+        try {
+            PolicyParameter parameter = switch (request.getPolicyType()) {
+                case DELAY_SECONDS -> PolicyParameter.DELAY_SECONDS;
+                case BATCH_SIZE -> PolicyParameter.BATCH_SIZE;
+                default -> throw new edu.inventory.node.core.InvalidRequestException("policy_type is required");
+            };
+            UUID requestId = RequestId.parse(request.getAdminRequestId(), "admin_request_id");
+            var result = policyUpdates.update(requestId, parameter, request.getNewValue());
+            responseObserver.onNext(PolicyUpdateReply.newBuilder()
+                    .setAccepted(result.accepted())
+                    .setConfigurationVersion(result.configurationVersion())
+                    .setMessage("policy updated")
+                    .build());
+            responseObserver.onCompleted();
+        } catch (RuntimeException error) {
+            responseObserver.onError(toPolicyStatus(error));
+        }
+    }
+
+    private static StatusRuntimeException toPolicyStatus(RuntimeException error) {
+        if (error instanceof edu.inventory.node.core.InvalidRequestException) {
+            return Status.INVALID_ARGUMENT.withDescription(error.getMessage()).asRuntimeException();
+        }
+        return InventoryGrpcService.toStatus(error);
     }
 
     @Override

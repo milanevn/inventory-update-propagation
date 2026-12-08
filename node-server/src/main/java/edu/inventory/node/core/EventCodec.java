@@ -186,6 +186,20 @@ public class EventCodec {
         };
     }
 
+    /** Parses a stored response for an idempotent UpdatePolicy retry. */
+    public PolicyUpdateResult policyUpdateResult(String responsePayload) {
+        try {
+            PolicyResultJson stored = json.readValue(responsePayload, PolicyResultJson.class);
+            if (stored.accepted() == null || !stored.accepted() || stored.configurationVersion() == null
+                    || stored.configurationVersion() < 1) {
+                throw new IllegalStateException("Invalid policy response_payload: " + responsePayload);
+            }
+            return new PolicyUpdateResult(stored.accepted(), stored.configurationVersion());
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Invalid policy response_payload: " + responsePayload, e);
+        }
+    }
+
     /**
      * {@code response_payload} of a command rejected after checking the data:
      * {@code {"committed": false, "code", "message"}}. No event exists for it.
@@ -256,7 +270,10 @@ public class EventCodec {
     private record CommittedCommandJson(boolean committed, UUID eventId, long epoch, long seq, String voucherNo) {
     }
 
-    private record PolicyResultJson(boolean accepted, long configurationVersion) {
+    public record PolicyUpdateResult(boolean accepted, long configurationVersion) {
+    }
+
+    private record PolicyResultJson(Boolean accepted, Long configurationVersion) {
     }
 
     private record RejectedCommandJson(boolean committed, RejectionCode code, String message) {
