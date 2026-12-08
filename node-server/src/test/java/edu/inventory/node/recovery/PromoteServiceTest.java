@@ -14,7 +14,12 @@ import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
 import edu.inventory.node.recovery.PromoteService.PromoteResult;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.TransactionStatus;
@@ -106,6 +111,34 @@ class PromoteServiceTest {
 
         assertThrows(PromotePreconditionException.class, () -> service.promote(1));
         verify(repo, never()).promoteToPrimary(any(Long.class));
+    }
+
+    @Test void warnsAboutEventsLeftOutWhenNonReadyPeerIsAhead() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 1, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        when(repo.lockForWrite()).thenReturn(initial);
+        when(repo.issueNextSeq()).thenReturn(new IssuedSeq(2, 11));
+        PeerStatusClient peers = id -> "S1".equals(id)
+                ? Optional.of(new PeerStatus("S1", "PRIMARY", 1, 15, 15, "QUARANTINED"))
+                : Optional.empty();
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
+        Logger logger = (Logger) LoggerFactory.getLogger(PromoteService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            service.promote(1);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == Level.WARN
+                && e.getFormattedMessage().contains("S1") && e.getFormattedMessage().contains("applied=15")
+                && e.getFormattedMessage().contains("applied 10")), appender.list.toString());
     }
 
     @Test void ignoresStalePrimaryFromLowerEpochWhenPromoting() {

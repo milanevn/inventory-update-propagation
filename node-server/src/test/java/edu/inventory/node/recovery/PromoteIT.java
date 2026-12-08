@@ -163,6 +163,25 @@ class PromoteIT extends AbstractNodeIT {
         assertTrue(reply.getNewEpoch() > 6);
     }
 
+    /** Decision 20: a READY peer ahead by epoch (not only by seq) also refuses the candidate. */
+    @Test void rejectsPromoteWhenReadyPeerIsAheadByEpoch() {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 7, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 6, 0, 3, "READY"));
+
+        assertGrpcCode(Status.Code.FAILED_PRECONDITION, () -> promote(1));
+        assertEquals("REPLICA", nodeState.read().role());
+    }
+
+    /** Decision 20: a READY peer with exactly the same (epoch, seq) is not ahead; the tie goes to the candidate. */
+    @Test void promotesWhenReadyPeerHasSameEpochAndSeq() throws InterruptedException {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 1, 0, 4, "READY"));
+
+        assertEquals("S1", promote(1).getNodeId());
+    }
+
     @Test void avoidsHigherEpochReportedByReachablePeerAndFallsBackS4SourceToSelf() throws InterruptedException {
         jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 7, "
                 + "status = 'READY' WHERE singleton = TRUE");
