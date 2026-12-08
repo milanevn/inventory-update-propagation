@@ -280,8 +280,8 @@ Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEven
 
 **Kích hoạt và tiếp tục replay:**
 
-1. Replica khởi động với `last_applied_seq = 0` chuyển sang `RESTORING`, hỏi `GetStatus` các peer cho tới khi tìm được primary, rồi replay qua `FetchEvents`. Node có cơ sở dữ liệu mới với `NODE_ROLE = PRIMARY` làm theo mục "Khởi động an toàn". Primary không tự replay.
-2. Bắt đầu phục hồi (cả khi bị cách ly): xóa dữ liệu nghiệp vụ, đặt `last_applied_seq = 0` và `status = RESTORING` trong cùng một transaction.
+1. Replica khởi động với `last_applied_seq = 0` tự vào `RESTORING` (không chặn khởi động tiến trình để `GetStatus` vẫn trả `RESTORING`), hỏi `GetStatus` các peer cho tới khi tìm được primary đang phục vụ (`PRIMARY`, `READY`, `epoch ≥ epoch` của node), rồi replay qua `FetchEvents`. Node có cơ sở dữ liệu mới với `NODE_ROLE = PRIMARY` làm theo mục "Khởi động an toàn". Primary không tự replay.
+2. Bắt đầu phục hồi (cả khi bị cách ly `QUARANTINED` liên lạc được primary): trong cùng một transaction, xóa dữ liệu của các bảng `processed_requests`, `operation_log`, `stock_in`, `stock_out`, `inventory`, `products`, `replication_progress` (con trỏ của các đích mà node này làm nguồn; sau phục hồi hỏi lại `GetStatus`) và `epoch_history` (theo thứ tự khóa ngoại; `outbox` và `replication_batch` đã bỏ ở V3), giữ nguyên `epoch` trong `node_state`, đặt `role = REPLICA`, `last_issued_seq = 0`, `last_applied_seq = 0` và `status = RESTORING`.
 3. Mỗi lô `FetchEvents` được áp dụng như tại replica (mục 4): theo thứ tự `seq`, trong transaction, tăng `last_applied_seq`.
 4. Replay bị gián đoạn (crash, mất kết nối tới primary): node khởi động lại vẫn ở `RESTORING` và tiếp tục từ `last_applied_seq + 1`. Dữ liệu đã replay là một tiền tố hợp lệ của lịch sử nên không cần xóa lại.
 5. Replay xong và kiểm tra bất biến đạt thì về `READY`; từ đó nguồn gửi tiếp như bình thường.

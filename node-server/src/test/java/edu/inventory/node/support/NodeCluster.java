@@ -101,6 +101,9 @@ public final class NodeCluster implements AutoCloseable {
             for (String id : ids) {
                 cluster.startNode(id);
             }
+            for (String id : ids) {
+                cluster.awaitReady(id);
+            }
             return cluster;
         } catch (RuntimeException e) {
             try {
@@ -158,6 +161,18 @@ public final class NodeCluster implements AutoCloseable {
         return awaitLastAppliedSeq(nodeId, seq, DEFAULT_TIMEOUT);
     }
 
+    public NodeStatusReply awaitReady(String nodeId) {
+        return awaitReady(nodeId, DEFAULT_TIMEOUT);
+    }
+
+    public NodeStatusReply awaitReady(String nodeId, Duration timeout) {
+        return await("READY on " + nodeId)
+                .atMost(timeout)
+                .pollInterval(Duration.ofMillis(20))
+                .ignoreException(StatusRuntimeException.class)
+                .until(() -> status(nodeId), reply -> "READY".equals(reply.getStatus()));
+    }
+
     public NodeStatusReply awaitLastAppliedSeq(String nodeId, long seq, Duration timeout) {
         return await("last_applied_seq >= " + seq + " on " + nodeId)
                 .atMost(timeout)
@@ -186,6 +201,15 @@ public final class NodeCluster implements AutoCloseable {
             throw new IllegalStateException(id + " is running; stop it first");
         }
         startNode(id);
+    }
+
+    /** Wipes a stopped node's database (Flyway clean) to simulate database loss before {@link #restart}. */
+    public void wipeDatabase(String nodeId) {
+        String id = known(nodeId);
+        if (contexts.containsKey(id)) {
+            throw new IllegalStateException(id + " is running; stop it before wiping its database");
+        }
+        prepareDatabase(id);
     }
 
     /**

@@ -111,6 +111,8 @@ public abstract class AbstractNodeIT {
         // Other ITs (e.g. InventoryQueryIT) insert directly into inventory without stock_in rows;
         // InvariantCheckIT starts and stops InvariantMonitor manually with MutableClock.
         registry.add("recovery.invariant-check.enabled", () -> "false");
+        // Single-node ITs without peers disable the background replay worker; replay ITs drive or start it themselves.
+        registry.add("recovery.replay.auto-startup", () -> "false");
     }
 
     /** gRPC port of the node in this test's Spring context. */

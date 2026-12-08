@@ -50,7 +50,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `NODE_ID` | Định danh node | `S1` |
 | `NODE_ROLE` | Vai trò ban đầu, `PRIMARY` hoặc `REPLICA`; chỉ dùng khi cơ sở dữ liệu của node còn mới. `PRIMARY` chỉ có hiệu lực khi cụm mới tinh: mọi peer trả lời và đều ở `seq` 0; có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` (thiết kế mục 6 "Khởi động an toàn"). Sau đó vai trò lưu trong `node_state` | `PRIMARY` |
 | `GRPC_PORT` | Cổng gRPC, bind trên mọi interface | `9101` |
-| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `UpdatePolicy`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
+| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `UpdatePolicy`, `Promote`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | Cơ sở dữ liệu của node | `localhost`, `5541`, `inventory` |
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
@@ -126,7 +126,29 @@ Khởi động lại node như bình thường; node tự chuyển thành replic
 
 ### 6.4. Replica hỏng hoặc mất dữ liệu
 
-Node bị cách ly khi kiểm tra bất biến thất bại; phục hồi bằng replay operation log (thiết kế: [Phục hồi dữ liệu](thiet-ke.md#phục-hồi-dữ-liệu)).
+Node tự phát hiện và phục hồi ở nền khi thuộc vai trò `REPLICA`, không cần lệnh phục hồi thủ công trên server (thiết kế: [Phục hồi dữ liệu](thiet-ke.md#phục-hồi-dữ-liệu)):
+
+- **Trường hợp 1 — Mất cơ sở dữ liệu replica (ví dụ S3):** xóa và tạo lại cơ sở dữ liệu trắng (`Flyway` tự migrate khi node khởi động), hoặc mô phỏng bằng script:
+
+  ```powershell
+  .\scripts\stop-local.ps1 -Node S3
+  .\scripts\local-pg.ps1 reset -Node S3 -Force
+  .\scripts\run-local.ps1 -Node S3
+  ```
+
+  Node khởi động ở `REPLICA` + `RESTORING` (`last_applied_seq = 0`) mà không chặn cổng gRPC; trong lúc chưa liên lạc được primary, `GetStatus` trả `RESTORING`, còn đọc tồn kho (`cli inventory --node S3`) và `Promote` bị từ chối với `UNAVAILABLE`. Khi liên lạc được primary đang phục vụ (`PRIMARY`, `READY`), node tự replay từ `seq = 1` qua `FetchEvents`. Nếu dừng giữa lúc đang replay (`.\scripts\stop-local.ps1 -Node S3`), lần khởi động lại sau (`.\scripts\run-local.ps1 -Node S3`) giữ nguyên `RESTORING` và tiếp tục từ `last_applied_seq + 1`. Riêng S3 chỉ replay các sự kiện đã qua `delaySeconds` (`committed_at + n <= now`), còn S4 chỉ replay tới hết lô đầy đủ cuối cùng; phần còn lại được nguồn gửi tiếp bình thường sau khi node về `READY`.
+- **Trường hợp 2 — Dữ liệu replica bị sai hoặc nhận `CONFLICT`:** kiểm tra bất biến lúc khởi động và định kỳ mỗi 30 giây (hoặc `ApplyEvents` trả `CONFLICT`) chuyển node sang `QUARANTINED`. Khi liên lạc được primary đang phục vụ, replica tự chuyển `QUARANTINED -> RESTORING`, xóa sạch dữ liệu các bảng phục hồi trong một transaction, replay toàn bộ qua `FetchEvents`, kiểm tra lại bất biến rồi mới về `READY`. (Nếu node đang là `PRIMARY` bị `QUARANTINED`, node không tự replay: dùng `cli promote` theo mục `6.1` trước, hoặc xem [mục 8 thiết kế](thiet-ke.md#8-hạn-chế-đã-biết).)
+
+Kiểm tra tiến trình và kết quả phục hồi:
+
+```powershell
+java -jar cli-client/target/cli-client.jar status
+java -jar cli-client/target/cli-client.jar inventory --node S3
+psql -h localhost -p 5543 -U inventory -d inventory -c "SELECT role, epoch, last_issued_seq, last_applied_seq, status FROM node_state"
+Get-Content logs\s3.log -Encoding UTF8 | Select-String 'RESTORING|QUARANTINED|replay|READY'
+```
+
+Node phục hồi xong khi `cli status` (hoặc `.\scripts\cluster-status.ps1`) báo `status=READY`, đọc `cli inventory --node S3` khớp dữ liệu với primary (sau khi hết độ trễ S3 hoặc đủ lô S4), và `node_state` có `role = REPLICA`, `status = READY`.
 
 ### 6.5. Đổi `delaySeconds` hoặc `batchSize` khi đang chạy
 
