@@ -82,7 +82,7 @@ final class ClusterView {
         }
         List<TargetStatus> behind = statuses.stream().filter(TargetStatus::isSuccess)
                 .filter(s -> !"READY".equals(s.reply().getStatus()))
-                .filter(s -> PROMOTE_ORDER.compare(s, best) < 0)
+                .filter(s -> isAhead(s.reply(), best.reply()))
                 .toList();
         if (!behind.isEmpty()) {
             reason.append("; WARNING events of these nodes are not replicated and will be left out: ")
@@ -99,6 +99,12 @@ final class ClusterView {
     private static int priority(String nodeId) {
         int index = PROMOTE_PRIORITY.indexOf(nodeId);
         return index < 0 ? PROMOTE_PRIORITY.size() : index;
+    }
+
+    /** Strictly ahead by (epoch, last_applied_seq); the node-priority tie-break does not count as "ahead". */
+    private static boolean isAhead(NodeStatusReply node, NodeStatusReply candidate) {
+        return node.getEpoch() > candidate.getEpoch()
+                || (node.getEpoch() == candidate.getEpoch() && node.getLastAppliedSeq() > candidate.getLastAppliedSeq());
     }
 
     private static boolean sameProgress(NodeStatusReply a, NodeStatusReply b) {

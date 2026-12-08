@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -60,6 +61,15 @@ class ClusterViewTest {
         PromotePlan.Candidate candidate = assertInstanceOf(PromotePlan.Candidate.class, plan);
         assertEquals("S2", candidate.node().reply().getNodeId());
         assertTrue(candidate.reason().contains("WARNING") && candidate.reason().contains("S1(epoch=1, applied=12)"));
+    }
+
+    @Test void notReadyNodeWithSameProgressIsNotReportedAsLeftOut() {
+        PromotePlan plan = ClusterView.planPromote(List.of(
+                node("S1", "PRIMARY", 1, 10, "QUARANTINED"),
+                node("S2", "REPLICA", 1, 10, "READY"),
+                node("S3", "REPLICA", 1, 10, "RESTORING")));
+
+        assertFalse(assertInstanceOf(PromotePlan.Candidate.class, plan).reason().contains("WARNING"));
     }
 
     @Test void readyPrimaryWithLowerEpochDoesNotBlockPromote() {
