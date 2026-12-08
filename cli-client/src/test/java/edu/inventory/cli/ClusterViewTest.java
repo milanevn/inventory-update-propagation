@@ -80,6 +80,30 @@ class ClusterViewTest {
         assertEquals("S2", assertInstanceOf(PromotePlan.Candidate.class, plan).node().reply().getNodeId());
     }
 
+    /** Only a READY REPLICA accepts Promote: an old PRIMARY ahead is reported as left out, not chosen. */
+    @Test void oldReadyPrimaryIsNotACandidateButIsReportedAsLeftOut() {
+        PromotePlan plan = ClusterView.planPromote(List.of(
+                node("S1", "REPLICA", 1, 10, "READY"),
+                node("S2", "PRIMARY", 2, 11, "QUARANTINED"),
+                node("S3", "PRIMARY", 1, 12, "READY")));
+
+        PromotePlan.Candidate candidate = assertInstanceOf(PromotePlan.Candidate.class, plan);
+        assertEquals("S1", candidate.node().reply().getNodeId());
+        assertTrue(candidate.reason().contains("not eligible") && candidate.reason().contains("S3 PRIMARY READY"),
+                candidate.reason());
+        assertTrue(candidate.reason().contains("WARNING") && candidate.reason().contains("S3(epoch=1, applied=12)"),
+                candidate.reason());
+    }
+
+    @Test void promoteIsRefusedWhenOnlyOldPrimaryIsReady() {
+        PromotePlan plan = ClusterView.planPromote(List.of(
+                node("S1", "PRIMARY", 1, 12, "READY"),
+                node("S2", "PRIMARY", 2, 11, "QUARANTINED"),
+                node("S3", "REPLICA", 2, 11, "RESTORING")));
+
+        assertTrue(assertInstanceOf(PromotePlan.Refused.class, plan).reason().contains("no READY REPLICA"));
+    }
+
     @Test void restoringPrimaryDoesNotBlockPromote() {
         assertInstanceOf(PromotePlan.Candidate.class, ClusterView.planPromote(List.of(
                 node("S1", "PRIMARY", 1, 12, "RESTORING"),
@@ -95,7 +119,7 @@ class ClusterViewTest {
 
         PromotePlan.Candidate candidate = assertInstanceOf(PromotePlan.Candidate.class, plan);
         assertEquals("S2", candidate.node().reply().getNodeId());
-        assertTrue(candidate.reason().contains("S4 host:S4 QUARANTINED"), candidate.reason());
+        assertTrue(candidate.reason().contains("S4 REPLICA QUARANTINED"), candidate.reason());
         assertTrue(candidate.reason().contains("host:9101 no answer"), candidate.reason());
 
         PromotePlan newerEpoch = ClusterView.planPromote(List.of(

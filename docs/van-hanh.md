@@ -112,8 +112,8 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.1. S1 sập
 
-1. `cli status` (hoặc `.\scripts\cluster-status.ps1`): xác nhận S1 không còn trả lời (`UNAVAILABLE`) và xem ứng viên `READY` có `(epoch, applied)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4).
-2. `cli promote`. CLI từ chối nếu còn primary đang phục vụ (node `PRIMARY`, `READY`, epoch cao nhất trong các node trả lời `GetStatus`); primary đang `QUARANTINED` hoặc `RESTORING` không chặn, nhưng sự kiện chưa nhân bản của nó sẽ bị bỏ lại và CLI in cảnh báo. Chỉ chạy một `promote` một lúc, xem `status` trước khi chạy lại. Nếu không, CLI chọn ứng viên, in lý do chọn, gửi `NodeService.Promote` kèm `expected_epoch`, rồi in primary mới, epoch mới (`epoch mod 4` theo node: `S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)).
+1. `cli status` (hoặc `.\scripts\cluster-status.ps1`): xác nhận S1 không còn trả lời (`UNAVAILABLE`) và xem ứng viên (`REPLICA` đang `READY`) có `(epoch, applied)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4).
+2. `cli promote`. CLI từ chối nếu còn primary đang phục vụ (node `PRIMARY`, `READY`, epoch cao nhất trong các node trả lời `GetStatus`); primary đang `QUARANTINED` hoặc `RESTORING` không chặn, nhưng sự kiện chưa nhân bản của nó sẽ bị bỏ lại và CLI in cảnh báo. Nếu không, CLI chọn ứng viên trong các node `REPLICA` đang `READY` (node `PRIMARY` cũ không còn phục vụ không được chọn; nếu nó có tiến độ cao hơn, CLI in cảnh báo như trên), in lý do chọn, gửi `NodeService.Promote` kèm `expected_epoch`, rồi in primary mới, epoch mới (`epoch mod 4` theo node: `S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)). Chỉ chạy một `promote` một lúc, xem `status` trước khi chạy lại.
 3. Kiểm tra lại bằng `cli status` (hoặc `.\scripts\cluster-status.ps1`): ứng viên chuyển sang `role=PRIMARY` ở epoch mới và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START`. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
 
 ### 6.2. S1 và S2 cùng sập

@@ -65,7 +65,8 @@ public class PromoteService {
 
     /**
      * Promotes this node if it is a {@code READY} {@code REPLICA} at {@code expectedEpoch}, startup check has
-     * completed ({@link StartupGate}), and no serving primary (decision 20) is reachable and no {@code READY} peer is ahead of this node.
+     * completed ({@link StartupGate}), no serving primary (decision 20) is reachable and no {@code READY}
+     * {@code REPLICA} peer is ahead of this node.
      */
     public PromoteResult promote(long expectedEpoch) {
         startupGate.requireOpen();
@@ -83,22 +84,21 @@ public class PromoteService {
                 throw new PromotePreconditionException("Serving primary " + peer.nodeId()
                         + " at epoch " + peer.epoch() + " is still reachable");
             }
-            if ("READY".equals(peer.status()) && isAhead(peer, initial)) {
+            if (!isAhead(peer, initial)) {
+                continue;
+            }
+            // Only a READY REPLICA can be promoted instead; an old PRIMARY that is not serving cannot.
+            if (isPromotable(peer)) {
                 throw new PromotePreconditionException("READY peer " + peer.nodeId() + " is ahead of this node: (epoch "
                         + peer.epoch() + ", applied " + peer.lastAppliedSeq() + ") > (epoch " + initial.epoch()
                         + ", applied " + initial.lastAppliedSeq() + "); promote that node instead");
             }
-            if (!"READY".equals(peer.status()) && isAhead(peer, initial)) {
-                log.warn("promote leaves out events of {} (status={}, epoch={}, applied={}): this node applied {}",
-                        peer.nodeId(), peer.status(), peer.epoch(), peer.lastAppliedSeq(), initial.lastAppliedSeq());
-            }
+            log.warn("promote leaves out events of {} (role={}, status={}, epoch={}, applied={}): this node applied {}",
+                    peer.nodeId(), peer.role(), peer.status(), peer.epoch(), peer.lastAppliedSeq(),
+                    initial.lastAppliedSeq());
         }
 
-        long maxKnownEpoch = initial.epoch();
-        for (PeerStatus peer : reachablePeers.values()) {
-            maxKnownEpoch = Math.max(maxKnownEpoch, peer.epoch());
-        }
-        long newEpoch = nextEpochForNode(maxKnownEpoch, targetMod);
+        long newEpoch = nextEpochForNode(highestEpoch, targetMod);
         String s4SourceNodeId = selectS4Source(properties.id(), reachablePeers);
 
         PromoteResult result = tx.execute(status -> {
@@ -126,6 +126,11 @@ public class PromoteService {
     /** A node that can still take writes: PRIMARY, READY and at the highest epoch that answered (decision 20). */
     static boolean isServingPrimary(PeerStatus peer, long highestEpoch) {
         return "PRIMARY".equals(peer.role()) && "READY".equals(peer.status()) && peer.epoch() >= highestEpoch;
+    }
+
+    /** A peer that would accept Promote itself: a READY REPLICA. */
+    static boolean isPromotable(PeerStatus peer) {
+        return "REPLICA".equals(peer.role()) && "READY".equals(peer.status());
     }
 
     private static boolean isAhead(PeerStatus peer, NodeState self) {

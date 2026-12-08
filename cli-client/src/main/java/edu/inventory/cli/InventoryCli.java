@@ -68,8 +68,8 @@ public final class InventoryCli {
                                                               (or only on <node>: S1..S4 or host:port)
               set-delay <seconds>                             delaySeconds of the S3 route (0..3600)
               set-batch <size>                                batchSize of the S4 route (1..100)
-              promote                                         make the most up-to-date READY node the primary;
-                                                              refused while a primary still answers GetStatus
+              promote                                         make the most up-to-date READY replica the primary;
+                                                              refused while a serving primary answers GetStatus
               help, --help, -h                                show this text
 
             Options of create, stock-in, stock-out, set-delay, set-batch:

@@ -59,16 +59,17 @@ final class ClusterView {
             return new PromotePlan.Refused("a serving primary answers GetStatus: " + describe(serving)
                     + "; promote only after the primary is down or no longer READY");
         }
+        // Only a READY REPLICA accepts Promote; an old PRIMARY that is not serving (decision 20) is not eligible.
         List<TargetStatus> ready = statuses.stream()
                 .filter(TargetStatus::isSuccess)
-                .filter(s -> "READY".equals(s.reply().getStatus()))
+                .filter(s -> "READY".equals(s.reply().getStatus()) && "REPLICA".equals(s.reply().getRole()))
                 .sorted(PROMOTE_ORDER)
                 .toList();
         if (ready.isEmpty()) {
-            return new PromotePlan.Refused("no READY node answered GetStatus; nothing to promote");
+            return new PromotePlan.Refused("no READY REPLICA answered GetStatus; nothing to promote");
         }
         TargetStatus best = ready.get(0);
-        StringBuilder reason = new StringBuilder("highest (epoch, last_applied_seq) among READY nodes: ")
+        StringBuilder reason = new StringBuilder("highest (epoch, last_applied_seq) among READY REPLICA nodes: ")
                 .append(describe(ready));
         if (ready.size() > 1 && PROMOTE_ORDER.compare(best, ready.get(1)) != 0
                 && sameProgress(best.reply(), ready.get(1).reply())) {
@@ -77,16 +78,17 @@ final class ClusterView {
         List<TargetStatus> excluded = statuses.stream().filter(s -> !ready.contains(s)).toList();
         if (!excluded.isEmpty()) {
             reason.append("; not eligible: ").append(excluded.stream()
-                    .map(s -> s.isSuccess() ? id(s) + " " + s.reply().getStatus() : s.target() + " no answer")
+                    .map(s -> s.isSuccess() ? id(s) + " " + s.reply().getRole() + " " + s.reply().getStatus()
+                            : s.target() + " no answer")
                     .collect(Collectors.joining(", ")));
         }
-        List<TargetStatus> behind = statuses.stream().filter(TargetStatus::isSuccess)
-                .filter(s -> !"READY".equals(s.reply().getStatus()))
+        List<TargetStatus> leftOut = statuses.stream().filter(TargetStatus::isSuccess)
+                .filter(s -> !ready.contains(s))
                 .filter(s -> isAhead(s.reply(), best.reply()))
                 .toList();
-        if (!behind.isEmpty()) {
+        if (!leftOut.isEmpty()) {
             reason.append("; WARNING events of these nodes are not replicated and will be left out: ")
-                    .append(describe(behind));
+                    .append(describe(leftOut));
         }
         return new PromotePlan.Candidate(best, reason.toString());
     }
