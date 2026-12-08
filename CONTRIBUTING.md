@@ -60,6 +60,7 @@ git switch -c feature/replication-apply-events
 |---|---|---|---|
 | Unit test | `*Test` | Surefire, trong `mvnw verify` | Không dùng |
 | Integration test | `*IT`, kế thừa `AbstractNodeIT` | Failsafe, trong `mvnw verify` | Instance TEST (`localhost:5549`); CI dùng service `postgres:16` trên cùng cổng |
+| Integration test nhiều node | `*IT`, dùng `NodeCluster` | Failsafe, trong `mvnw verify` | Instance TEST, mỗi node một cơ sở dữ liệu `inventory_s1..inventory_s4` |
 
 `AbstractNodeIT` khởi động node thật (S1, PRIMARY) và chạy Flyway `clean` + `migrate` mỗi Spring context; chi tiết trong Javadoc của lớp này, ví dụ mẫu là `NodeStatusIT`. Node trong test được cô lập khỏi cụm dev đang chạy trên cùng máy:
 
@@ -74,8 +75,9 @@ Quy tắc:
 - Integration test không được kết nối tới cơ sở dữ liệu của S1..S4.
 - Code đọc thời gian từ bean `Clock`, không gọi `Instant.now()`. Chính sách trễ được test bằng đồng hồ mô phỏng, không dùng `sleep`.
 - Không mô phỏng split-brain bằng cách chỉ đổi cờ vai trò trong bộ nhớ; dừng node thật bằng `stop-local.ps1`, dừng cơ sở dữ liệu bằng `local-pg.ps1 stop`.
-- Integration test kiểm logic của một node. Muốn node đóng vai replica, cập nhật `node_state.role` trong test (vai trò lấy từ `node_state`) và gọi RPC qua stub gRPC như `NodeStatusIT`.
-- Kịch bản cần nhiều node (lan truyền, mất mạng, promote, primary cũ quay lại, phục hồi) nghiệm thu bằng E2E trên cụm cục bộ: `run-local.ps1`, CLI và script chèn lỗi; ghi lệnh đã chạy và kết quả làm bằng chứng.
+- Integration test kế thừa `AbstractNodeIT` kiểm logic của một node. Muốn node đóng vai replica, cập nhật `node_state.role` trong test (vai trò lấy từ `node_state`) và gọi RPC qua stub gRPC như `NodeStatusIT`.
+- Kịch bản cần 2–4 node viết bằng `NodeCluster` trong package `support`. Ví dụ mẫu là `MultiNodeClusterIT`: lan truyền S1 → S2, và gửi bù khi S2 khởi động lại. Chính sách trễ S3 và lô S4 cũng viết được bằng `NodeCluster` nhưng chưa có test. `NodeCluster.start("S1", "S2", ...)` xóa sạch cơ sở dữ liệu của các node đó trên instance TEST (tự tạo nếu chưa có), chạy mỗi node trong một Spring context riêng với cổng gRPC tự chọn và peer trỏ lẫn nhau; S1 là PRIMARY, node còn lại là REPLICA, worker replication chạy như thật. Bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn") tắt bằng `node.startup-check.enabled=false`, nên node nhận ghi ngay; node ngoài cụm không bao giờ trả lời nên nếu bật thì S1 chờ mãi. Mỗi node dùng pool tối đa 4 kết nối, vì các Spring context của `AbstractNodeIT` được cache vẫn giữ kết nối tới instance TEST (`max_connections` 100). Hàm tiện ích: `execute(...)` gửi lệnh tới S1, `status(...)`, `inventory(...)`, `awaitLastAppliedSeq(node, seq)` chờ có thời hạn, `stop(node)` và `restart(node)` giữ nguyên cổng và dữ liệu, `jdbc(node)`, `bean(node, type)`. Mọi node dùng chung một `MutableClock` (`clock()`). Mỗi test tạo cụm mới trong `try (NodeCluster cluster = ...)`.
+- `NodeCluster.stop` dừng node gọn gàng (đóng Spring context). Chặn mạng, crash thật, promote và primary cũ quay lại vẫn nghiệm thu bằng E2E trên cụm cục bộ: `run-local.ps1`, CLI và script chèn lỗi; ghi lệnh đã chạy và kết quả làm bằng chứng.
 - Test của một kịch bản nghiệm thu ghi mã kịch bản (`Txx`) trong Javadoc. Danh sách kịch bản nghiệm thu do maintainer quản lý ngoài repo; hỏi maintainer khi chưa rõ mã của việc mình làm.
 
 | Chạy | Lệnh |

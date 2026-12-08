@@ -3,9 +3,11 @@ package edu.inventory.node.replication;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventType;
 import edu.inventory.node.config.NodeProperties;
+import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.EventCodec;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.policy.BatchReplicationPolicy;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ImmediateReplicationPolicy;
@@ -53,7 +55,7 @@ class ReplicationFetchServiceTest {
     private ReplicationFetchService serviceWith(ReplicationPolicy... policies) {
         return new ReplicationFetchService(new NodeProperties("S1", "PRIMARY", 9101), nodeState, logRepository,
                 new ReplicationPolicyRegistry(List.of(policies)), new MutableClock(NOW, ZoneOffset.UTC),
-                publisher, transactionManager);
+                publisher, new StartupGate(new StartupCheckProperties(false)), transactionManager);
     }
 
     private ReplicationPolicy policy(BiFunction<Long, List<CommittedEvent>, List<CommittedEvent>> select,

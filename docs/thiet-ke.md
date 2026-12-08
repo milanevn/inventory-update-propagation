@@ -240,10 +240,10 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 
 ### Promote
 
-Người vận hành chạy lệnh `promote` của CLI sau khi xác nhận primary đã sập. CLI làm bước 1, 2 và 5; node ứng viên làm bước 3, 4 khi nhận `NodeService.Promote`.
+Người vận hành chạy lệnh `promote` của CLI sau khi xác nhận primary đã sập. CLI làm bước 1, 2 và 5; node ứng viên kiểm tra lại bước 1, 2 rồi làm bước 3, 4 khi nhận `NodeService.Promote`.
 
-1. **Kiểm tra an toàn:** primary hiện tại còn trả lời `GetStatus` thì từ chối promote.
-2. **Chọn ứng viên:** trong các node đang `READY`, chọn node có `(epoch, last_applied_seq)` cao nhất. Bằng nhau thì ưu tiên S2, rồi S3, rồi S4.
+1. **Kiểm tra an toàn:** còn primary đang phục vụ thì từ chối promote. Primary đang phục vụ là node trả lời `GetStatus` với `role = PRIMARY`, trạng thái `READY` và epoch không thấp hơn epoch của node nào trả lời. Primary ở `QUARANTINED`, `RESTORING` hoặc có epoch thấp hơn không chặn promote: nó không nhận ghi, không gửi sự kiện, và epoch mới sẽ loại nó (quyết định 20).
+2. **Chọn ứng viên:** trong các node đang `READY`, chọn node có `(epoch, last_applied_seq)` cao nhất. Bằng nhau thì ưu tiên S2, rồi S3, rồi S4. Ứng viên tự kiểm tra lại bằng `GetStatus` các peer và trả `FAILED_PRECONDITION` nếu có peer `READY` với `(epoch, last_applied_seq)` cao hơn, nên gọi `Promote` thẳng vào node cũ hơn ít khi làm mất lịch sử. Kiểm tra này chạy trước transaction của bước 3 và bỏ qua peer không trả lời; epoch `mod 4` và epoch cao hơn thắng mới là rào chắn cuối.
 3. **Fencing bằng epoch và chuyển vai trò, trong một transaction:** ứng viên chọn epoch mới là số nhỏ nhất lớn hơn mọi epoch nó biết (của chính nó và của các peer trả lời `GetStatus`) và có `epoch mod 4` bằng số thứ tự của node (S1 = 1, S2 = 2, S3 = 3, S4 = 0), nên hai node không bao giờ dùng chung một epoch. Ứng viên đặt `role = PRIMARY`, epoch mới, `last_issued_seq = last_applied_seq`, rồi mới cấp `start_seq = last_applied_seq + 1` cho sự kiện `EPOCH_START` (epoch, node, nguồn của S4) và áp dụng nó như mọi sự kiện. Mọi RPC ghi và RPC replication kiểm tra epoch: lệnh ghi tới node không còn là primary trả `FAILED_PRECONDITION`, lô từ bên gửi có epoch cũ trả `STALE_EPOCH`.
 4. **Nhận ghi:** sau khi commit, ứng viên nhận ghi với `seq` tiếp nối. Mỗi nguồn của epoch mới hỏi `GetStatus` các replica mình phụ trách rồi gửi tiếp (mục 4, tuyến lan truyền).
 5. **Báo cáo:** in primary mới, epoch mới, `start_seq` và `seq` cao nhất của từng node.
@@ -252,7 +252,7 @@ Phải chọn node mới nhất vì chỉ node đó giữ được nhiều lịc
 
 ### Khởi động an toàn
 
-Node vừa khởi động chưa nhận ghi hay sự kiện cho tới khi kiểm tra xong: `ExecuteCommand`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote` trả `UNAVAILABLE`; `GetStatus` vẫn trả lời.
+Node vừa khởi động chưa nhận ghi hay sự kiện cho tới khi kiểm tra xong: `ExecuteCommand`, `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote` trả `UNAVAILABLE`; `GetStatus` vẫn trả lời. Node cũng không gửi sự kiện đi (không có đích nào), kể cả khi đã lưu `PRIMARY`: primary cũ chưa đối chiếu epoch với peer có thể đẩy sự kiện của epoch đã bị thay cho replica chưa biết epoch mới. Cờ "đang kiểm tra" chỉ giữ trong bộ nhớ, không lưu vào `node_state`: mỗi lần tiến trình khởi động là kiểm tra lại từ đầu, nên crash giữa chừng không để lại cờ cũ.
 
 1. **Cơ sở dữ liệu mới với `NODE_ROLE = PRIMARY`:** chỉ làm primary khi mọi peer trả lời `GetStatus` và đều có `last_applied_seq = 0` (cụm mới tinh). Chưa liên lạc được đủ peer thì chờ và thử lại. Có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` và replay sau khi có primary (mục "Phục hồi dữ liệu").
 2. **Node đã lưu `role = PRIMARY` khởi động lại:** hỏi `GetStatus` các peer. Có peer báo epoch lớn hơn epoch của node thì chuyển sang `REPLICA` và làm theo mục "Primary cũ quay lại". Không có thì tiếp tục làm primary; nếu còn node khác lưu `PRIMARY` với epoch nhỏ hơn, node đó tự hạ khi thấy epoch này (kể cả khi hai node khởi động cùng lúc). Chưa liên lạc được peer nào thì chờ và thử lại.
@@ -289,7 +289,7 @@ Replay giữ chính sách nhận của từng node: nguồn trả cho `FetchEven
 | Trạng thái | Khi nào | Phục vụ đọc | Được làm ứng viên promote |
 |---|---|---|---|
 | `READY` | Hoạt động bình thường | Có (dữ liệu có thể chưa mới nhất) | Có |
-| `QUARANTINED` | Kiểm tra bất biến thất bại, hoặc nhận `CONFLICT` | Không (`UNAVAILABLE`) | Không |
+| `QUARANTINED` | Kiểm tra bất biến thất bại, nhận `CONFLICT`, hoặc primary cũ tự hạ thành replica khi khởi động (mục "Khởi động an toàn") | Không (`UNAVAILABLE`) | Không |
 | `RESTORING` | Đang xóa dữ liệu và replay; lưu bền trong `node_state` | Không (`UNAVAILABLE`) | Không |
 
 Chuyển trạng thái: `READY → QUARANTINED → RESTORING → READY`. Replica ở `QUARANTINED` tự chuyển sang `RESTORING` và replay khi liên lạc được primary; primary ở `QUARANTINED` không tự replay (không có nguồn), người vận hành promote node khác. Node chỉ về `READY` khi replay xong và kiểm tra bất biến đạt; thất bại thì quay lại `QUARANTINED`. `GetStatus` luôn trả lời ở mọi trạng thái để người vận hành và CLI biết trạng thái node.
@@ -319,6 +319,7 @@ Quyết định mới được bổ sung vào bảng này qua Pull Request.
 | 17 | Gửi theo con trỏ của từng đích trên `operation_log` (log shipping), không dùng outbox từng sự kiện | Cùng mô hình replication log của PostgreSQL (LSN), Kafka (offset) và Raft (`nextIndex`); khớp giao thức ghi từ xa dựa trên bản chính và khôi phục theo nhật trình thao tác. Ít bảng, đổi nguồn chỉ là đặt lại con trỏ, crash không để lại trạng thái treo. Đổi lại: độ trễ S3 và biên lô S4 phải tính từ log thay vì lưu sẵn, cần cột `committed_at` |
 | 18 | Không dùng bỏ phiếu đa số. Thay vào đó: node khởi động lại với `role = PRIMARY` tự hạ khi có peer báo epoch lớn hơn; node có cơ sở dữ liệu mới chỉ làm primary khi mọi peer đều ở `seq` 0; replica ở `QUARANTINED` tự replay | Giống failover thủ công của PostgreSQL: primary cũ không tự quay lại, node trống không tự làm primary (Patroni, Kafka cũng chặn). So epoch cho kết quả xác định cả khi nhiều node cùng khởi động. Bỏ phiếu đa số (Raft) cần 3/4 node nên không promote được khi S1 và S2 cùng sập (T14), cần thêm lưu phiếu, heartbeat, lease và đổi `.proto`. Đổi lại: primary cũ chỉ mất mạng vẫn có thể nhận ghi trong lúc bị cô lập (được liệt kê là đã mất); khởi tạo cụm mới phải bật đủ 4 node; trường hợp epoch chưa ai biết ở mục 8 |
 | 19 | Có sự kiện mới không làm thử lại ngay đích đang chờ backoff; chỉ gửi thành công mới xóa backoff | Lỗi timeout, `UNAVAILABLE` nằm ở đích, sự kiện mới không làm đích sống lại. Lần thử sớm vẫn phải gửi lại từ con trỏ nên không gửi được gì khác, chỉ thêm lời gọi hỏng, WARN và giữ luồng của đích tới hết deadline. Không ảnh hưởng S3 (hạn tính theo `committed_at`) và S4 (retry không tính là cập nhật, FR-05). Đổi lại: đích sống lại có thể chờ tới mức trần backoff (30 giây, cộng jitter) mới bắt kịp |
+| 20 | Promote bị chặn bởi primary đang phục vụ (`PRIMARY`, `READY`, epoch cao nhất trong các node trả lời), không phải bởi vai trò lưu trong cơ sở dữ liệu; node ứng viên tự kiểm tra lại độ mới của peer `READY` | Điều kiện an toàn là node còn nhận ghi được hay không. Primary `QUARANTINED` trả `UNAVAILABLE` và không gửi sự kiện, nên không có gì để bảo vệ; chặn promote vì nó thì cụm kẹt vì chỉ người vận hành mới thoát được. Epoch mới là rào chắn: node cũ bị loại khi quay lại (quyết định 18). Không đổi `.proto` hay schema. Đổi lại: thêm một điều kiện phải kiểm ở cả CLI lẫn node; primary bị cô lập vẫn giữ `role = PRIMARY` với epoch cũ tới khi khởi động lại; primary đang kiểm tra lúc khởi động báo `READY` (cổng khởi động nằm trong bộ nhớ, `GetStatus` trả trạng thái đã lưu) nên tạm chặn promote (hướng thận trọng); primary `QUARANTINED` có `last_applied_seq` cao hơn ứng viên bị bỏ qua nên các sự kiện chưa nhân bản của nó mất, CLI in cảnh báo kèm `(epoch, seq)` của node đó và node ứng viên ghi WARN vào log; primary cũ còn `READY` với epoch thấp hơn vẫn ack ghi tới khi tự hạ vai trò, các ghi đó bị replica từ chối bằng `STALE_EPOCH` (như quyết định 18); hai lệnh `promote` chạy gần nhau mà thấy cụm khác nhau (hai người vận hành, mạng chập chờn, chạy lại sau timeout) có thể tạm sinh hai primary, epoch khác nhau nên bên thấp bị loại khi hai bên gặp nhau, vận hành chỉ chạy một `promote` một lúc và kiểm tra `status` trước khi chạy lại |
 
 ## 8. Hạn chế đã biết
 
@@ -326,7 +327,7 @@ Quyết định mới được bổ sung vào bảng này qua Pull Request.
 |---|---|
 | Không có nhất quán mạnh | Replica có thể trả dữ liệu cũ; S4 có thể giữ phần sự kiện chưa đủ lô vô thời hạn |
 | Epoch của một lần promote chưa ai biết | Node được promote rồi sập trước khi node nào nhận được epoch mới của nó, sau đó lại có một lần promote khác với epoch nhỏ hơn: khi quay lại, node này có epoch lớn nhất nên được giữ làm primary. Người vận hành xóa dữ liệu của node đó trước khi chạy lại để nó vào như node mới (mục 6 "Khởi động an toàn" bước 1) |
-| Không cam kết không mất dữ liệu | Ghi chưa kịp nhân bản trước khi primary sập sẽ mất; chúng được liệt kê khi primary cũ quay lại |
+| Không cam kết không mất dữ liệu | Ghi chưa kịp nhân bản trước khi primary sập sẽ mất; chúng được liệt kê khi primary cũ quay lại. Ghi đã ack cũng mất trong hai cửa sổ: primary cũ còn `READY` ở epoch thấp nhận ghi cho tới khi tự hạ vai trò, và hai lệnh `promote` cạnh tranh tạo hai primary tạm thời; replica từ chối các ghi đó bằng `STALE_EPOCH` (quyết định 18, 20) |
 | Ngừng nhận ghi khi primary sập | Kéo dài đến khi người vận hành chạy `promote` |
 | Token truyền plaintext | Chỉ triển khai trong LAN tin cậy; không mở cổng PostgreSQL ra mạng |
 | Nguồn của S4 sập giữa epoch thì S4 dừng nhận | Chờ nguồn quay lại hoặc lần promote tiếp theo |

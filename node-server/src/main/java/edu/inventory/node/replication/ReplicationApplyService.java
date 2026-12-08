@@ -10,6 +10,7 @@ import edu.inventory.node.core.EventsCommitted;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
+import edu.inventory.node.core.StartupGate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -48,12 +49,14 @@ public class ReplicationApplyService {
     private final Clock clock;
     private final ApplicationEventPublisher publisher;
     private final TransactionTemplate tx;
+    private final StartupGate startupGate;
 
     public ReplicationApplyService(NodeProperties properties, NodeStateRepository nodeState,
                                    ReplicationLogRepository replicationLog, EventCodec codec,
                                    EventApplier applier, Clock clock,
                                    ApplicationEventPublisher publisher,
-                                   PlatformTransactionManager transactionManager) {
+                                   PlatformTransactionManager transactionManager,
+                                   StartupGate startupGate) {
         this.properties = properties;
         this.nodeState = nodeState;
         this.replicationLog = replicationLog;
@@ -62,6 +65,7 @@ public class ReplicationApplyService {
         this.clock = clock;
         this.publisher = publisher;
         this.tx = new TransactionTemplate(transactionManager);
+        this.startupGate = startupGate;
     }
 
     /**
@@ -69,7 +73,8 @@ public class ReplicationApplyService {
      *
      * @throws IllegalArgumentException if the batch is empty, non-contiguous, targets another node,
      *         contains duplicate event IDs within itself, or has an invalid epoch/payload
-     * @throws NodeUnavailableException if this node is {@code QUARANTINED} or {@code RESTORING}
+     * @throws NodeUnavailableException if the startup check has not finished, or this node is
+     *         {@code QUARANTINED} or {@code RESTORING}
      * @throws NodeNotReplicaException if this node is {@code PRIMARY} and {@code senderEpoch >= nodeEpoch}
      */
     public DeliveryReceipt applyEvents(String sourceNodeId, String destinationNodeId,
@@ -88,6 +93,11 @@ public class ReplicationApplyService {
         UUID firstEventId = events.get(0).eventId();
 
         NodeState state = nodeState.lockForWrite();
+        if (!startupGate.isOpen()) {
+            log.warn("node_id={} UNAVAILABLE startup check not finished source={} sender_epoch={} seq={}..{} event_id={}",
+                    properties.id(), sourceNodeId, senderEpoch, firstSeq, lastSeq, firstEventId);
+            throw new NodeUnavailableException("node is starting: startup check not finished");
+        }
         if (!"READY".equals(state.status())) {
             log.warn("node_id={} UNAVAILABLE status={} source={} sender_epoch={} seq={}..{} event_id={}",
                     properties.id(), state.status(), sourceNodeId, senderEpoch, firstSeq, lastSeq, firstEventId);
