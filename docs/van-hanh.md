@@ -28,6 +28,8 @@ Lần chạy đầu tiên: xem [Bắt đầu nhanh](../README.md#bắt-đầu-nh
 | Dừng một node (giả lập crash) | `.\scripts\stop-local.ps1 -Node S2` |
 | Chạy lại một node | `.\scripts\run-local.ps1 -Node S2` |
 | Dừng cơ sở dữ liệu của một node | `.\scripts\local-pg.ps1 stop -Node S2` |
+| Cắt mạng từ một node tới peer (giả lập mất mạng) | `.\scripts\fault.ps1 cut -Node S1 -Peers S2`; nối lại: `.\scripts\fault.ps1 heal -Node S1` |
+| Chạy một kịch bản nghiệm thu và thu bằng chứng | `.\scripts\e2e.ps1 T08` (xem [mục 4](#4-script)) |
 | Dừng cả cụm | `.\scripts\stop-local.ps1`, rồi `.\scripts\local-pg.ps1 stop` |
 | Xóa dữ liệu và bắt đầu lại | `.\scripts\stop-local.ps1`, `.\scripts\local-pg.ps1 reset -Force`, `.\scripts\run-local.ps1` |
 
@@ -70,10 +72,13 @@ Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB
 | `doctor.ps1` | Kiểm tra môi trường; chỉ đọc |
 | `local-pg.ps1 init\|start\|stop\|status [-Node S1..S4\|TEST]` | Quản lý các PostgreSQL instance độc lập |
 | `local-pg.ps1 reset\|destroy [-Node …] [-Force]` | `reset`: xóa và tạo lại database (Flyway migrate lại khi node khởi động). `destroy`: xóa cả thư mục dữ liệu |
-| `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90]` | Chạy node ở nền (node đang chạy thì không chạy lại), rồi hỏi `GetStatus` (qua `cli-client.jar`) mọi node được chọn, kể cả node đã chạy sẵn, tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1. `READY` ở đây là `status` của `GetStatus`, chưa chắc node đã nhận ghi: khi kiểm tra khởi động còn chờ peer, lệnh ghi vẫn trả `UNAVAILABLE` (xem dòng `startup check not finished` ở [mục 7](#7-lỗi-thường-gặp)) |
+| `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90] [-GrpcPort n]` | Chạy node ở nền (node đang chạy thì không chạy lại), rồi hỏi `GetStatus` (qua `cli-client.jar`) mọi node được chọn, kể cả node đã chạy sẵn, tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1. `READY` ở đây là `status` của `GetStatus`, chưa chắc node đã nhận ghi: khi kiểm tra khởi động còn chờ peer, lệnh ghi vẫn trả `UNAVAILABLE` (xem dòng `startup check not finished` ở [mục 7](#7-lỗi-thường-gặp)). `-GrpcPort` (cần `-Node`) chạy node ở cổng gRPC khác cổng mặc định; `PEER_S1` … `PEER_S4` đặt trong console được truyền cho node và được in ra khi khởi động |
 | `stop-local.ps1 [-Node Sx]` | Dừng node. Trên Windows tương đương crash: shutdown hook không chạy |
 | `run-node.ps1 -Id Sx` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát |
 | `cluster-status.ps1 [host:port …]` | Chạy lệnh `status` của CLI (`GetStatus`); mặc định hỏi 4 node cục bộ |
+| `fault.ps1 stop-node\|start-node\|stop-db\|start-db -Node Sx` | Chèn lỗi vào cụm cục bộ: dừng node (như crash), dừng PostgreSQL của node, và bật lại |
+| `fault.ps1 cut -Node Sx -Peers Sy[,Sz] [-GrpcPort n] [-DeadPort 9199]`, `fault.ps1 heal -Node Sx` | Cắt mạng từ `Sx` tới các peer: firewall Windows không chặn được `localhost`, nên node được chạy lại với `PEER_Sy` trỏ tới cổng không có ai nghe (`-DeadPort`). Chỉ chặn chiều `Sx` gọi peer; thêm `-GrpcPort` thì node phục vụ ở cổng khác nên peer và CLI cũng không gọi được nó (cô lập hai chiều), client biết cổng mới vẫn gọi được. Node chạy lại nên làm lại kiểm tra khởi động: primary chỉ nhận ghi khi còn ít nhất một peer trả lời. Lỗi đang chèn ghi ở `logs\sN.fault`; `heal` chạy lại node với peer và cổng mặc định |
+| `e2e.ps1 <Txx> [-Node S3\|S4] [-TimeoutSec 60]` | Chạy một kịch bản nghiệm thu trên cụm cục bộ đang chạy (S1 là primary, cả 4 node `READY`): chèn lỗi bằng `fault.ps1`, in vai trò, `(epoch, seq)` và tồn kho tại S1..S4 trước và sau, mỗi kiểm tra một dòng `PASS`/`FAIL`, gỡ lỗi đã chèn kể cả khi thất bại, trả mã 0 khi mọi kiểm tra đạt. Toàn bộ đầu ra lưu ở `logs\e2e\<Txx>-<thời gian>.txt` để dán vào cột Bằng chứng. Hiện có T08, T09, T13 (phần trước promote), T16, T21 (`-Node S4` cho S4) |
 
 Các script chạy node đặt sẵn tùy chọn JVM khởi động nhanh và đầu ra UTF-8 (quyết định 8 trong [thiet-ke.md](thiet-ke.md#7-quyết-định-kỹ-thuật)); mở `logs\sN.log` bằng trình soạn thảo đọc UTF-8, hoặc `Get-Content logs\s1.log -Encoding UTF8`.
 
