@@ -70,7 +70,7 @@ Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB
 | `doctor.ps1` | Kiểm tra môi trường; chỉ đọc |
 | `local-pg.ps1 init\|start\|stop\|status [-Node S1..S4\|TEST]` | Quản lý các PostgreSQL instance độc lập |
 | `local-pg.ps1 reset\|destroy [-Node …] [-Force]` | `reset`: xóa và tạo lại database (Flyway migrate lại khi node khởi động). `destroy`: xóa cả thư mục dữ liệu |
-| `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90]` | Chạy node ở nền, rồi hỏi `GetStatus` (qua `cli-client.jar`) tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1 |
+| `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90]` | Chạy node ở nền (node đang chạy thì không chạy lại), rồi hỏi `GetStatus` (qua `cli-client.jar`) mọi node được chọn, kể cả node đã chạy sẵn, tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1. `READY` ở đây là `status` của `GetStatus`, chưa chắc node đã nhận ghi: khi kiểm tra khởi động còn chờ peer, lệnh ghi vẫn trả `UNAVAILABLE` (xem dòng `startup check not finished` ở [mục 7](#7-lỗi-thường-gặp)) |
 | `stop-local.ps1 [-Node Sx]` | Dừng node. Trên Windows tương đương crash: shutdown hook không chạy |
 | `run-node.ps1 -Id Sx` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát |
 | `cluster-status.ps1 [host:port …]` | Chạy lệnh `status` của CLI (`GetStatus`); mặc định hỏi 4 node cục bộ |

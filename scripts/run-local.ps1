@@ -6,10 +6,12 @@
   Each node is an independent java.exe process: S1=PRIMARY, S2..S4=REPLICA,
   gRPC ports 9101..9104, PostgreSQL ports 5541..5544 (see scripts/local-pg.ps1).
   Output goes to logs\sN.log / logs\sN.err.log (UTF-8), the PID to logs\sN.pid.
-  By default the script waits until GetStatus of every started node (asked through
-  cli-client.jar, like cluster-status.ps1) answers status=READY. A node that answers
-  RESTORING or QUARANTINED is reported as such and the script keeps waiting for it.
+  By default the script waits until GetStatus of every selected node, including one that was
+  already running, answers status=READY (asked through cli-client.jar, like cluster-status.ps1).
+  A node that answers RESTORING or QUARANTINED is reported as such and the script keeps waiting.
   Exits with code 1 if a node dies or is not READY before the timeout, printing the cause.
+  READY is the status field of GetStatus: while the startup check still waits for peers the node
+  answers READY but refuses writes with UNAVAILABLE (log line "startup check done" when finished).
   Stop with scripts\stop-local.ps1.
 
 .EXAMPLE
@@ -30,10 +32,11 @@ $cliJar = Join-Path $root 'cli-client\target\cli-client.jar'
 if (-not (Test-Path $jar)) { throw "Missing $jar. Build first: .\mvnw.cmd -B -ntp clean install" }
 if (-not $NoWait -and -not (Test-Path $cliJar)) { throw "Missing $cliJar (needed to ask GetStatus). Build first: .\mvnw.cmd -B -ntp clean install" }
 $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
-# Fast-start JVM settings for node processes, and UTF-8 stdout/stderr so Vietnamese text in logs\sN.log
-# stays readable (docs/thiet-ke.md, decision 8). Tests and CI keep JVM defaults.
+# Fast-start JVM settings for node processes, and UTF-8 output (docs/thiet-ke.md, decision 8):
+# logging.charset.console is the charset of the log lines (Spring Boot/Logback), stdout/stderr.encoding
+# covers text printed outside Logback. Tests and CI keep JVM defaults.
 $jvmOpts = @('-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC', '-Xms64m', '-Xmx256m',
-    '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8')
+    '-Dlogging.charset.console=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8')
 $logs = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $nodes = if ($Node -eq 'All') { 1..4 } else { @([int]$Node.Substring(1)) }
@@ -69,17 +72,25 @@ $started = @()
 foreach ($n in $nodes) {
     $id = "S$n"
     $pidFile = Join-Path $logs "s$n.pid"
+    $log = Join-Path $logs "s$n.log"
     $old = Get-NodeProcess $pidFile
-    if ($old) { Write-Host "$id already running (pid $($old.Id))"; continue }
+    if ($old) {
+        # Not started again, but still checked below: a running node may be RESTORING or QUARANTINED.
+        Write-Host "$id already running (pid $($old.Id))"
+        $started += [pscustomobject]@{
+            Id = $id; Proc = $old; Log = $log; Err = Join-Path $logs "s$n.err.log"
+            Target = "localhost:$(9100 + $n)"; State = 'STARTING'; Status = $null
+        }
+        continue
+    }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
     # Child processes inherit these; values are per node, set right before each start.
     $env:NODE_ID = $id
     # NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
-    # node_state wins. A new S1 becomes PRIMARY only if every peer is at seq 0 (safe startup, TV1-06).
+    # node_state wins. A new S1 becomes PRIMARY only if every peer is at seq 0 (safe startup).
     $env:NODE_ROLE = if ($n -eq 1) { 'PRIMARY' } else { 'REPLICA' }
     $env:GRPC_PORT = "$(9100 + $n)"
     $env:DB_PORT = "$(5540 + $n)"
-    $log = Join-Path $logs "s$n.log"
     $proc = Start-Process -FilePath $java -ArgumentList ($jvmOpts + @('-jar', "`"$jar`"")) -WorkingDirectory $root `
         -RedirectStandardOutput $log -RedirectStandardError (Join-Path $logs "s$n.err.log") `
         -WindowStyle Hidden -PassThru
@@ -92,7 +103,7 @@ foreach ($n in $nodes) {
 }
 Remove-Item Env:NODE_ID, Env:NODE_ROLE, Env:GRPC_PORT, Env:DB_PORT -ErrorAction SilentlyContinue
 
-if ($NoWait -or $started.Count -eq 0) {
+if ($NoWait) {
     Write-Host 'Check: .\scripts\cluster-status.ps1    Stop: .\scripts\stop-local.ps1'
     exit 0
 }
@@ -146,5 +157,5 @@ if ($failed -gt 0) {
     Write-Host 'Hint: .\scripts\doctor.ps1 checks Java, PostgreSQL, ports and build output; .\scripts\cluster-status.ps1 shows every node.' -ForegroundColor Yellow
     exit 1
 }
-Write-Host 'All started nodes READY. Check: .\scripts\cluster-status.ps1    Stop: .\scripts\stop-local.ps1'
+Write-Host 'All selected nodes READY. Check: .\scripts\cluster-status.ps1    Stop: .\scripts\stop-local.ps1'
 exit 0
