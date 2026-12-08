@@ -50,7 +50,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `NODE_ID` | Định danh node | `S1` |
 | `NODE_ROLE` | Vai trò ban đầu, `PRIMARY` hoặc `REPLICA`; chỉ dùng khi cơ sở dữ liệu của node còn mới. `PRIMARY` chỉ có hiệu lực khi cụm mới tinh: mọi peer trả lời và đều ở `seq` 0; có peer đã có dữ liệu thì node vào `REPLICA` + `RESTORING` (thiết kế mục 6 "Khởi động an toàn"). Sau đó vai trò lưu trong `node_state` | `PRIMARY` |
 | `GRPC_PORT` | Cổng gRPC, bind trên mọi interface | `9101` |
-| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
+| `STARTUP_CHECK_ENABLED` | Bật bước kiểm tra khi khởi động (thiết kế mục 6 "Khởi động an toàn"): tới khi kiểm tra xong, `ExecuteCommand`, `UpdatePolicy`, `ApplyEvents` và `FetchEvents` trả `UNAVAILABLE`, node không gửi sự kiện đi, `GetStatus` vẫn trả lời. Integration test chạy một node không có peer đặt `false` | `true` |
 | `DB_HOST`, `DB_PORT`, `DB_NAME` | Cơ sở dữ liệu của node | `localhost`, `5541`, `inventory` |
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
