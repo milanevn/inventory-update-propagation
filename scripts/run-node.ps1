@@ -31,14 +31,20 @@ $root = Split-Path -Parent $PSScriptRoot
 $jar = Join-Path $root 'node-server\target\node-server.jar'
 if (-not (Test-Path $jar)) { throw "Missing $jar. Build first: .\mvnw.cmd -B -ntp clean install" }
 $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
-# Fast-start JVM settings for node processes (docs/thiet-ke.md, decision 8). Tests and CI keep JVM defaults.
-$jvmOpts = @('-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC', '-Xms64m', '-Xmx256m')
+# Fast-start JVM settings for node processes, and UTF-8 output (docs/thiet-ke.md, decision 8):
+# logging.charset.console is the charset of the log lines (Spring Boot/Logback; with a console it
+# would otherwise be the console code page), stdout/stderr.encoding covers text printed outside
+# Logback. Tests and CI keep JVM defaults.
+$jvmOpts = @('-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC', '-Xms64m', '-Xmx256m',
+    '-Dlogging.charset.console=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8')
 $n = [int]$Id.Substring(1)
 if (-not $Role) { $Role = if ($n -eq 1) { 'PRIMARY' } else { 'REPLICA' } }
 if (-not $GrpcPort) { $GrpcPort = 9100 + $n }
 if (-not $DbPort) { $DbPort = 5540 + $n }
 
 $env:NODE_ID = $Id
+# NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
+# node_state wins. A new PRIMARY keeps that role only if every peer is at seq 0 (safe startup).
 $env:NODE_ROLE = $Role
 $env:GRPC_PORT = "$GrpcPort"
 $env:DB_HOST = $DbHost
@@ -48,5 +54,19 @@ foreach ($p in 'PEER_S1', 'PEER_S2', 'PEER_S3', 'PEER_S4') {
     $v = [Environment]::GetEnvironmentVariable($p)
     Write-Host ("  {0} = {1}" -f $p, $(if ($v) { $v } else { '(default from application.yml)' }))
 }
-& $java @jvmOpts -jar $jar
-exit $LASTEXITCODE
+# The JVM writes UTF-8; let this console decode it the same way, then restore the console setting.
+# Without a console (output redirected) there is nothing to change.
+$consoleEncoding = $null
+try {
+    $consoleEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {
+    $consoleEncoding = $null
+}
+try {
+    & $java @jvmOpts -jar $jar
+    $code = $LASTEXITCODE
+} finally {
+    if ($consoleEncoding) { [Console]::OutputEncoding = $consoleEncoding }
+}
+exit $code

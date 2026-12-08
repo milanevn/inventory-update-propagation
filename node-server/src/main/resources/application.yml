@@ -22,7 +22,7 @@ node:
   # Safe startup (docs/thiet-ke.md section 6): no writes or events until peers have been checked.
   startup-check:
     enabled: ${STARTUP_CHECK_ENABLED:true}
-# Peer endpoints (host:port), read by ClusterProperties for replication transport and the startup check.
+# Peer endpoints (host:port), read by ClusterProperties for replication transport, the startup check and Promote.
 cluster:
   peers:
     s1: ${PEER_S1:localhost:9101}
@@ -33,3 +33,7 @@ replication:
   worker:
     # Start the send worker with the node. Integration tests set false and start it themselves.
     auto-startup: true
+recovery:
+  invariant-check:
+    # Run the startup and 30 s inventory invariant monitor. Non-invariant ITs set false.
+    enabled: true

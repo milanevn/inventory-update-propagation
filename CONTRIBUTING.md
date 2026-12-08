@@ -89,6 +89,8 @@ Quy tắc:
 
 Trong PowerShell, tham số `-D` có dấu chấm phải đặt trong ngoặc kép. Khi chạy cục bộ mà instance TEST chưa bật, integration test bị bỏ qua kèm cảnh báo `INTEGRATION TESTS SKIPPED`; trên CI, trường hợp này làm build thất bại.
 
+CI có thêm job `scripts` chạy trên Windows: phân tích cú pháp mọi `scripts/*.ps1` bằng Windows PowerShell và báo lỗi nếu file có ký tự ngoài ASCII.
+
 ## 5. Definition of Done
 
 - [ ] `mvnw verify` thành công, integration test không bị bỏ qua.

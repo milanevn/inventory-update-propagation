@@ -7,6 +7,7 @@ import edu.inventory.contracts.v1.InventoryServiceGrpc;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.contracts.v1.OperationType;
+import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.EventPayload.ProductCreated;
@@ -65,7 +66,7 @@ class StartupGateIT extends AbstractNodeIT {
         resetNode("PRIMARY");
     }
 
-    /** T25: closed gate rejects ExecuteCommand, ApplyEvents and FetchEvents with UNAVAILABLE; opening it lets writes in. */
+    /** T25: closed gate rejects ExecuteCommand, ApplyEvents, FetchEvents and Promote with UNAVAILABLE; opening it lets writes in. */
     @Test void closedGateRejectsWritesAndEventsButStillAnswersGetStatus() {
         assertUnavailable(() -> inventory().executeCommand(createProduct("P-01")));
 
@@ -83,6 +84,8 @@ class StartupGateIT extends AbstractNodeIT {
                 .setAfterSeq(0)
                 .setLimit(10)
                 .build()));
+        assertUnavailable(() -> NodeServiceGrpc.newBlockingStub(channel)
+                .promote(PromoteRequest.newBuilder().setExpectedEpoch(1).build()));
 
         assertEquals(0L, count("operation_log"));
         assertEquals(0L, count("processed_requests"));

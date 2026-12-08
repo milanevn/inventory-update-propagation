@@ -70,12 +70,12 @@ Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB
 | `doctor.ps1` | Kiểm tra môi trường; chỉ đọc |
 | `local-pg.ps1 init\|start\|stop\|status [-Node S1..S4\|TEST]` | Quản lý các PostgreSQL instance độc lập |
 | `local-pg.ps1 reset\|destroy [-Node …] [-Force]` | `reset`: xóa và tạo lại database (Flyway migrate lại khi node khởi động). `destroy`: xóa cả thư mục dữ liệu |
-| `run-local.ps1 [-Node Sx] [-NoWait]` | Chạy node ở nền, chờ tới khi log có `Started InventoryNodeApplication` (script in là `READY`; chưa hỏi `GetStatus`, kiểm tra trạng thái thật bằng `cluster-status.ps1`); node không lên được thì in nguyên nhân và trả mã lỗi 1 |
+| `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90]` | Chạy node ở nền (node đang chạy thì không chạy lại), rồi hỏi `GetStatus` (qua `cli-client.jar`) mọi node được chọn, kể cả node đã chạy sẵn, tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1. `READY` ở đây là `status` của `GetStatus`, chưa chắc node đã nhận ghi: khi kiểm tra khởi động còn chờ peer, lệnh ghi vẫn trả `UNAVAILABLE` (xem dòng `startup check not finished` ở [mục 7](#7-lỗi-thường-gặp)) |
 | `stop-local.ps1 [-Node Sx]` | Dừng node. Trên Windows tương đương crash: shutdown hook không chạy |
 | `run-node.ps1 -Id Sx` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát |
 | `cluster-status.ps1 [host:port …]` | Chạy lệnh `status` của CLI (`GetStatus`); mặc định hỏi 4 node cục bộ |
 
-Các script chạy node đặt sẵn tùy chọn JVM khởi động nhanh (quyết định 8 trong [thiet-ke.md](thiet-ke.md#7-quyết-định-kỹ-thuật)).
+Các script chạy node đặt sẵn tùy chọn JVM khởi động nhanh và đầu ra UTF-8 (quyết định 8 trong [thiet-ke.md](thiet-ke.md#7-quyết-định-kỹ-thuật)); mở `logs\sN.log` bằng trình soạn thảo đọc UTF-8, hoặc `Get-Content logs\s1.log -Encoding UTF8`.
 
 ## 5. Triển khai trên 4 máy
 
@@ -102,7 +102,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
 ## 6. Quy trình xử lý sự cố
 
-Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `UpdatePolicy`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ. `cli promote` còn nhận `UNIMPLEMENTED` cho tới khi `Promote` được cài.
+Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ chế phía sau mỗi quy trình được mô tả ở [thiết kế, mục 6](thiet-ke.md#6-sự-cố-và-phục-hồi). Mọi lệnh dùng CLI (cú pháp đầy đủ: `java -jar cli-client/target/cli-client.jar --help`, ví dụ ở [README](../README.md#sử-dụng)); dưới đây viết tắt là `cli`. Server hiện đã cài `GetStatus`, `UpdatePolicy`, `ExecuteCommand`, `GetInventory`, `ListInventory`, `ApplyEvents`, `FetchEvents`, `Promote`, và worker gửi theo con trỏ có retry backoff lưu bền, lấy bù khi thiếu sự kiện/lùi tiến độ và chọn đích theo `epoch_history`. Worker chọn policy qua `ReplicationPolicyRegistry`: S1 → S2 gửi ngay; S1 → S3 gửi sau `delaySeconds` (mặc định 5 giây); S2 → S4 gửi theo lô đủ `batchSize` sự kiện nghiệp vụ.
 
 | Việc | Lệnh |
 |---|---|
@@ -112,9 +112,9 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.1. S1 sập
 
-1. `cli status`: xác nhận S1 không còn trả lời.
-2. `cli promote`. CLI từ chối nếu vẫn còn node `PRIMARY` trả lời `GetStatus`. Nếu không, CLI chọn node `READY` có `(epoch, last_applied_seq)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4), in lý do chọn, gửi `Promote` kèm epoch đã thấy, rồi in primary mới, epoch mới, `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)).
-3. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
+1. `cli status` (hoặc `.\scripts\cluster-status.ps1`): xác nhận S1 không còn trả lời (`UNAVAILABLE`) và xem ứng viên (`REPLICA` đang `READY`) có `(epoch, applied)` cao nhất (bằng nhau thì S2, rồi S3, rồi S4).
+2. `cli promote`. CLI từ chối nếu còn primary đang phục vụ (node `PRIMARY`, `READY`, epoch cao nhất trong các node trả lời `GetStatus`); primary đang `QUARANTINED` hoặc `RESTORING` không chặn, nhưng sự kiện chưa nhân bản của nó sẽ bị bỏ lại và CLI in cảnh báo. Nếu không, CLI chọn ứng viên trong các node `REPLICA` đang `READY` (node `PRIMARY` cũ không còn phục vụ không được chọn; nếu nó có tiến độ cao hơn, CLI in cảnh báo như trên), in lý do chọn, gửi `NodeService.Promote` kèm `expected_epoch`, rồi in primary mới, epoch mới (`epoch mod 4` theo node: `S2 = 2`, `S3 = 3`, `S4 = 0`, `S1 = 1`), `start_seq`, nguồn của S4 và `seq` của từng node (thiết kế: [Promote](thiet-ke.md#promote)). Chỉ chạy một `promote` một lúc, xem `status` trước khi chạy lại.
+3. Kiểm tra lại bằng `cli status` (hoặc `.\scripts\cluster-status.ps1`): ứng viên chuyển sang `role=PRIMARY` ở epoch mới và `issued` / `applied` tăng thêm `1` cho sự kiện `EPOCH_START`. Lệnh ghi sau đó tự tìm primary mới; không cần đổi gì ở CLI.
 
 ### 6.2. S1 và S2 cùng sập
 

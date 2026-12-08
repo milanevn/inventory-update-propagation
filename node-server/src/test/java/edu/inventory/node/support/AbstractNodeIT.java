@@ -64,8 +64,11 @@ public abstract class AbstractNodeIT {
      */
     protected static final String UNREACHABLE_PEER = "localhost:1";
 
-    /** Connections per Spring test context; keeps all cached contexts together well below max_connections. */
-    private static final int IT_POOL_SIZE = 4;
+    /**
+     * Connections per Spring test context, and per {@link NodeCluster} node; keeps all cached contexts
+     * together well below max_connections.
+     */
+    static final int IT_POOL_SIZE = 4;
 
     @Autowired
     private NodeProperties nodeProperties;
@@ -105,6 +108,9 @@ public abstract class AbstractNodeIT {
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
+        // Other ITs (e.g. InventoryQueryIT) insert directly into inventory without stock_in rows;
+        // InvariantCheckIT starts and stops InvariantMonitor manually with MutableClock.
+        registry.add("recovery.invariant-check.enabled", () -> "false");
     }
 
     /** gRPC port of the node in this test's Spring context. */
