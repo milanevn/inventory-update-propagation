@@ -54,8 +54,7 @@ import java.sql.SQLException;
 @Import(AbstractNodeIT.CleanMigrateConfig.class)
 public abstract class AbstractNodeIT {
 
-    protected static final String DB_URL = "jdbc:postgresql://" + env("TEST_DB_HOST", "localhost") + ":"
-            + env("TEST_DB_PORT", "5549") + "/" + env("TEST_DB_NAME", "inventory");
+    protected static final String DB_URL = databaseUrl(env("TEST_DB_NAME", "inventory"));
     protected static final String DB_USER = env("TEST_DB_USER", "inventory");
     protected static final String DB_PASSWORD = env("TEST_DB_PASSWORD", "local_only_change_me");
 
@@ -65,8 +64,11 @@ public abstract class AbstractNodeIT {
      */
     protected static final String UNREACHABLE_PEER = "localhost:1";
 
-    /** Connections per Spring test context; keeps all cached contexts together well below max_connections. */
-    private static final int IT_POOL_SIZE = 4;
+    /**
+     * Connections per Spring test context, and per {@link NodeCluster} node; keeps all cached contexts
+     * together well below max_connections.
+     */
+    static final int IT_POOL_SIZE = 4;
 
     @Autowired
     private NodeProperties nodeProperties;
@@ -106,6 +108,9 @@ public abstract class AbstractNodeIT {
         for (String peer : new String[] {"s1", "s2", "s3", "s4"}) {
             registry.add("cluster.peers." + peer, () -> UNREACHABLE_PEER);
         }
+        // Other ITs (e.g. InventoryQueryIT) insert directly into inventory without stock_in rows;
+        // InvariantCheckIT starts and stops InvariantMonitor manually with MutableClock.
+        registry.add("recovery.invariant-check.enabled", () -> "false");
     }
 
     /** gRPC port of the node in this test's Spring context. */
@@ -124,12 +129,17 @@ public abstract class AbstractNodeIT {
         }
     }
 
+    /** JDBC URL of database {@code name} on the TEST instance; {@link NodeCluster} uses one database per node. */
+    static String databaseUrl(String name) {
+        return "jdbc:postgresql://" + env("TEST_DB_HOST", "localhost") + ":" + env("TEST_DB_PORT", "5549") + "/" + name;
+    }
+
     private static String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? fallback : value;
     }
 
-    private static int freePort() {
+    static int freePort() {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();
         } catch (IOException e) {
