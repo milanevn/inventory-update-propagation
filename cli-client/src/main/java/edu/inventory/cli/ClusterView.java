@@ -41,31 +41,35 @@ final class ClusterView {
     }
 
     sealed interface PromotePlan {
-        /** A PRIMARY still answers GetStatus: promoting now would create a second primary. */
+        /** A serving primary (PRIMARY, READY, highest epoch) still answers: promoting now would create a second one. */
         record Refused(String reason) implements PromotePlan { }
 
         record Candidate(TargetStatus node, String reason) implements PromotePlan { }
     }
 
     static PromotePlan planPromote(List<TargetStatus> statuses) {
-        List<TargetStatus> primaries = statuses.stream()
+        long highestEpoch = statuses.stream().filter(TargetStatus::isSuccess)
+                .mapToLong(s -> s.reply().getEpoch()).max().orElse(0);
+        List<TargetStatus> serving = statuses.stream()
                 .filter(TargetStatus::isSuccess)
-                .filter(s -> "PRIMARY".equals(s.reply().getRole()))
+                .filter(s -> "PRIMARY".equals(s.reply().getRole()) && "READY".equals(s.reply().getStatus()))
+                .filter(s -> s.reply().getEpoch() >= highestEpoch)
                 .toList();
-        if (!primaries.isEmpty()) {
-            return new PromotePlan.Refused("primary still answers GetStatus: " + describe(primaries)
-                    + "; promote only after the primary is down");
+        if (!serving.isEmpty()) {
+            return new PromotePlan.Refused("a serving primary answers GetStatus: " + describe(serving)
+                    + "; promote only after the primary is down or no longer READY");
         }
+        // Only a READY REPLICA accepts Promote; an old PRIMARY that is not serving (decision 20) is not eligible.
         List<TargetStatus> ready = statuses.stream()
                 .filter(TargetStatus::isSuccess)
-                .filter(s -> "READY".equals(s.reply().getStatus()))
+                .filter(s -> "READY".equals(s.reply().getStatus()) && "REPLICA".equals(s.reply().getRole()))
                 .sorted(PROMOTE_ORDER)
                 .toList();
         if (ready.isEmpty()) {
-            return new PromotePlan.Refused("no READY node answered GetStatus; nothing to promote");
+            return new PromotePlan.Refused("no READY REPLICA answered GetStatus; nothing to promote");
         }
         TargetStatus best = ready.get(0);
-        StringBuilder reason = new StringBuilder("highest (epoch, last_applied_seq) among READY nodes: ")
+        StringBuilder reason = new StringBuilder("highest (epoch, last_applied_seq) among READY REPLICA nodes: ")
                 .append(describe(ready));
         if (ready.size() > 1 && PROMOTE_ORDER.compare(best, ready.get(1)) != 0
                 && sameProgress(best.reply(), ready.get(1).reply())) {
@@ -74,8 +78,17 @@ final class ClusterView {
         List<TargetStatus> excluded = statuses.stream().filter(s -> !ready.contains(s)).toList();
         if (!excluded.isEmpty()) {
             reason.append("; not eligible: ").append(excluded.stream()
-                    .map(s -> s.isSuccess() ? id(s) + " " + s.reply().getStatus() : s.target() + " no answer")
+                    .map(s -> s.isSuccess() ? id(s) + " " + s.reply().getRole() + " " + s.reply().getStatus()
+                            : s.target() + " no answer")
                     .collect(Collectors.joining(", ")));
+        }
+        List<TargetStatus> leftOut = statuses.stream().filter(TargetStatus::isSuccess)
+                .filter(s -> !ready.contains(s))
+                .filter(s -> isAhead(s.reply(), best.reply()))
+                .toList();
+        if (!leftOut.isEmpty()) {
+            reason.append("; WARNING events of these nodes are not replicated and will be left out: ")
+                    .append(describe(leftOut));
         }
         return new PromotePlan.Candidate(best, reason.toString());
     }
@@ -88,6 +101,12 @@ final class ClusterView {
     private static int priority(String nodeId) {
         int index = PROMOTE_PRIORITY.indexOf(nodeId);
         return index < 0 ? PROMOTE_PRIORITY.size() : index;
+    }
+
+    /** Strictly ahead by (epoch, last_applied_seq); the node-priority tie-break does not count as "ahead". */
+    private static boolean isAhead(NodeStatusReply node, NodeStatusReply candidate) {
+        return node.getEpoch() > candidate.getEpoch()
+                || (node.getEpoch() == candidate.getEpoch() && node.getLastAppliedSeq() > candidate.getLastAppliedSeq());
     }
 
     private static boolean sameProgress(NodeStatusReply a, NodeStatusReply b) {

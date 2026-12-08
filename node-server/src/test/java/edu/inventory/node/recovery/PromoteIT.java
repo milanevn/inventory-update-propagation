@@ -118,10 +118,74 @@ class PromoteIT extends AbstractNodeIT {
         assertEquals(5L, status.getLastAppliedSeq());
     }
 
+    /** Decision 20, scenario A: the old primary is QUARANTINED, so it no longer blocks promote. */
+    @Test void promotesWhenOldPrimaryAnswersButIsQuarantined() throws InterruptedException {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S2", new PeerStatus("S2", "PRIMARY", 2, 4, 4, "QUARANTINED"));
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 1, 0, 4, "READY"));
+
+        PromoteReply reply = promote(1);
+
+        assertEquals("S1", reply.getNodeId());
+        assertTrue(reply.getNewEpoch() > 2);
+        assertEquals("PRIMARY", nodeState.read().role());
+    }
+
+    /** Decision 20, scenario B: a READY primary at the highest epoch still blocks promote. */
+    @Test void rejectsPromoteWhileServingPrimaryIsReady() {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S2", new PeerStatus("S2", "PRIMARY", 2, 4, 4, "READY"));
+
+        assertGrpcCode(Status.Code.FAILED_PRECONDITION, () -> promote(1));
+        assertEquals("REPLICA", nodeState.read().role());
+    }
+
+    /** Decision 20, scenario C: calling Promote directly on a node that is behind a READY peer is refused. */
+    @Test void rejectsPromoteWhenReadyPeerIsAhead() {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 1, 0, 9, "READY"));
+
+        assertGrpcCode(Status.Code.FAILED_PRECONDITION, () -> promote(1));
+        assertEquals("REPLICA", nodeState.read().role());
+    }
+
+    /** Decision 20, scenario D: a stale READY primary at a lower epoch does not block the newer node. */
+    @Test void promotesWhenReadyPrimaryHasLowerEpochThanAnotherAnsweringNode() throws InterruptedException {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 6, last_issued_seq = 0, last_applied_seq = 8, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S2", new PeerStatus("S2", "PRIMARY", 2, 4, 4, "READY"));
+
+        PromoteReply reply = promote(6);
+
+        assertTrue(reply.getNewEpoch() > 6);
+    }
+
+    /** Decision 20: a READY peer ahead by epoch (not only by seq) also refuses the candidate. */
+    @Test void rejectsPromoteWhenReadyPeerIsAheadByEpoch() {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 7, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 6, 0, 3, "READY"));
+
+        assertGrpcCode(Status.Code.FAILED_PRECONDITION, () -> promote(1));
+        assertEquals("REPLICA", nodeState.read().role());
+    }
+
+    /** Decision 20: a READY peer with exactly the same (epoch, seq) is not ahead; the tie goes to the candidate. */
+    @Test void promotesWhenReadyPeerHasSameEpochAndSeq() throws InterruptedException {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 4, "
+                + "status = 'READY' WHERE singleton = TRUE");
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 1, 0, 4, "READY"));
+
+        assertEquals("S1", promote(1).getNodeId());
+    }
+
     @Test void avoidsHigherEpochReportedByReachablePeerAndFallsBackS4SourceToSelf() throws InterruptedException {
         jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, last_issued_seq = 0, last_applied_seq = 7, "
                 + "status = 'READY' WHERE singleton = TRUE");
-        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 6, 0, 7, "READY"));
+        PEERS.put("S3", new PeerStatus("S3", "REPLICA", 6, 0, 7, "RESTORING"));
 
         PromoteReply reply = promote(1);
 

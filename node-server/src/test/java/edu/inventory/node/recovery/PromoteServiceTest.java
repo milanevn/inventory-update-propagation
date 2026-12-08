@@ -14,7 +14,12 @@ import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
 import edu.inventory.node.recovery.PromoteService.PromoteResult;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.TransactionStatus;
@@ -66,7 +71,8 @@ class PromoteServiceTest {
         EventApplier applier = mock(EventApplier.class);
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         PeerStatusClient peers = id -> switch (id) {
-            case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 2, 0, 10, "READY"));
+            case "S2" -> Optional.of(new PeerStatus("S2", "REPLICA", 1, 0, 10, "READY"));
+            case "S4" -> Optional.of(new PeerStatus("S4", "REPLICA", 2, 0, 10, "RESTORING"));
             default -> Optional.empty();
         };
         PromoteService service = new PromoteService(
@@ -105,6 +111,85 @@ class PromoteServiceTest {
 
         assertThrows(PromotePreconditionException.class, () -> service.promote(1));
         verify(repo, never()).promoteToPrimary(any(Long.class));
+    }
+
+    @Test void warnsAboutEventsLeftOutWhenNonReadyPeerIsAhead() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 1, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        when(repo.lockForWrite()).thenReturn(initial);
+        when(repo.issueNextSeq()).thenReturn(new IssuedSeq(2, 11));
+        PeerStatusClient peers = id -> "S1".equals(id)
+                ? Optional.of(new PeerStatus("S1", "PRIMARY", 1, 15, 15, "QUARANTINED"))
+                : Optional.empty();
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
+        Logger logger = (Logger) LoggerFactory.getLogger(PromoteService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            service.promote(1);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == Level.WARN
+                && e.getFormattedMessage().contains("S1") && e.getFormattedMessage().contains("applied=15")
+                && e.getFormattedMessage().contains("applied 10")), appender.list.toString());
+    }
+
+    /** An old PRIMARY ahead but not serving cannot be promoted instead, so it must not block the promote. */
+    @Test void warnsInsteadOfRejectingWhenReadyPeerAheadIsAnOldPrimary() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 1, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        when(repo.lockForWrite()).thenReturn(initial);
+        when(repo.issueNextSeq()).thenReturn(new IssuedSeq(5, 11));
+        PeerStatusClient peers = id -> switch (id) {
+            case "S2" -> Optional.of(new PeerStatus("S2", "PRIMARY", 2, 11, 11, "QUARANTINED"));
+            case "S3" -> Optional.of(new PeerStatus("S3", "PRIMARY", 1, 12, 12, "READY"));
+            default -> Optional.empty();
+        };
+        PromoteService service = new PromoteService(
+                new NodeProperties("S1", "REPLICA", 9101), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
+        Logger logger = (Logger) LoggerFactory.getLogger(PromoteService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        PromoteResult result;
+        try {
+            result = service.promote(1);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertEquals(new PromoteResult("S1", 5, 11, "S1"), result);
+        assertTrue(appender.list.stream().anyMatch(e -> e.getLevel() == Level.WARN
+                && e.getFormattedMessage().contains("S3") && e.getFormattedMessage().contains("role=PRIMARY")
+                && e.getFormattedMessage().contains("applied=12")), appender.list.toString());
+    }
+
+    @Test void rejectsPromoteWhenReadyReplicaPeerIsAhead() {
+        NodeStateRepository repo = mock(NodeStateRepository.class);
+        NodeState initial = new NodeState("REPLICA", 1, 0, 10, "READY");
+        when(repo.read()).thenReturn(initial);
+        PeerStatusClient peers = id -> "S3".equals(id)
+                ? Optional.of(new PeerStatus("S3", "REPLICA", 1, 12, 12, "READY"))
+                : Optional.empty();
+        PromoteService service = new PromoteService(
+                new NodeProperties("S2", "REPLICA", 9102), repo, new EventCodec(), mock(EventApplier.class),
+                peers, immediateTx(), Clock.fixed(NOW, ZoneOffset.UTC), mock(ApplicationEventPublisher.class),
+                openGate());
+
+        PromotePreconditionException error = assertThrows(PromotePreconditionException.class, () -> service.promote(1));
+
+        assertTrue(error.getMessage().contains("READY peer S3 is ahead"), error.getMessage());
+        verify(repo, never()).lockForWrite();
     }
 
     @Test void ignoresStalePrimaryFromLowerEpochWhenPromoting() {

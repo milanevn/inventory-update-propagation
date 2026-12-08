@@ -65,7 +65,8 @@ public class PromoteService {
 
     /**
      * Promotes this node if it is a {@code READY} {@code REPLICA} at {@code expectedEpoch}, startup check has
-     * completed ({@link StartupGate}), and no active {@code PRIMARY} of the current or a higher epoch is reachable.
+     * completed ({@link StartupGate}), no serving primary (decision 20) is reachable and no {@code READY}
+     * {@code REPLICA} peer is ahead of this node.
      */
     public PromoteResult promote(long expectedEpoch) {
         startupGate.requireOpen();
@@ -74,18 +75,30 @@ public class PromoteService {
         ensureCandidateEligible(initial, expectedEpoch);
 
         Map<String, PeerStatus> reachablePeers = fetchReachablePeers();
+        long highestEpoch = initial.epoch();
         for (PeerStatus peer : reachablePeers.values()) {
-            if ("PRIMARY".equals(peer.role()) && peer.epoch() >= initial.epoch()) {
-                throw new PromotePreconditionException("Active primary " + peer.nodeId()
+            highestEpoch = Math.max(highestEpoch, peer.epoch());
+        }
+        for (PeerStatus peer : reachablePeers.values()) {
+            if (isServingPrimary(peer, highestEpoch)) {
+                throw new PromotePreconditionException("Serving primary " + peer.nodeId()
                         + " at epoch " + peer.epoch() + " is still reachable");
             }
+            if (!isAhead(peer, initial)) {
+                continue;
+            }
+            // Only a READY REPLICA can be promoted instead; an old PRIMARY that is not serving cannot.
+            if (isPromotable(peer)) {
+                throw new PromotePreconditionException("READY peer " + peer.nodeId() + " is ahead of this node: (epoch "
+                        + peer.epoch() + ", applied " + peer.lastAppliedSeq() + ") > (epoch " + initial.epoch()
+                        + ", applied " + initial.lastAppliedSeq() + "); promote that node instead");
+            }
+            log.warn("promote leaves out events of {} (role={}, status={}, epoch={}, applied={}): this node applied {}",
+                    peer.nodeId(), peer.role(), peer.status(), peer.epoch(), peer.lastAppliedSeq(),
+                    initial.lastAppliedSeq());
         }
 
-        long maxKnownEpoch = initial.epoch();
-        for (PeerStatus peer : reachablePeers.values()) {
-            maxKnownEpoch = Math.max(maxKnownEpoch, peer.epoch());
-        }
-        long newEpoch = nextEpochForNode(maxKnownEpoch, targetMod);
+        long newEpoch = nextEpochForNode(highestEpoch, targetMod);
         String s4SourceNodeId = selectS4Source(properties.id(), reachablePeers);
 
         PromoteResult result = tx.execute(status -> {
@@ -108,6 +121,21 @@ public class PromoteService {
         log.info("promoted node={} epoch={} start_seq={} s4_source={}",
                 result.nodeId(), result.newEpoch(), result.startSeq(), result.s4SourceNodeId());
         return result;
+    }
+
+    /** A node that can still take writes: PRIMARY, READY and at the highest epoch that answered (decision 20). */
+    static boolean isServingPrimary(PeerStatus peer, long highestEpoch) {
+        return "PRIMARY".equals(peer.role()) && "READY".equals(peer.status()) && peer.epoch() >= highestEpoch;
+    }
+
+    /** A peer that would accept Promote itself: a READY REPLICA. */
+    static boolean isPromotable(PeerStatus peer) {
+        return "REPLICA".equals(peer.role()) && "READY".equals(peer.status());
+    }
+
+    private static boolean isAhead(PeerStatus peer, NodeState self) {
+        return peer.epoch() > self.epoch()
+                || (peer.epoch() == self.epoch() && peer.lastAppliedSeq() > self.lastAppliedSeq());
     }
 
     static long nextEpochForNode(long maxKnownEpoch, int targetMod) {
@@ -158,6 +186,11 @@ public class PromoteService {
             }
             Map<String, PeerStatus> reachable = new LinkedHashMap<>();
             for (var entry : futures.entrySet()) {
+                // Future.get() on a finished future ignores the interrupt flag, so check it here: an
+                // interrupted promote must not go on without knowing whether a serving primary answers.
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new NodeUnavailableException("Interrupted while querying peers during promote");
+                }
                 try {
                     entry.getValue().get().ifPresent(peer -> reachable.put(entry.getKey(), peer));
                 } catch (InterruptedException e) {
