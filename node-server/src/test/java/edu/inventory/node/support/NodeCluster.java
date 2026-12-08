@@ -29,6 +29,8 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,8 +56,10 @@ import static org.awaitility.Awaitility.await;
  *       worker runs as in production. The startup check is off, so nodes take writes and events at once.</li>
  *   <li>All nodes share one {@link MutableClock}: time stands still until the test calls
  *       {@code clock().advance(...)}.</li>
- *   <li>Each node's connection pool is capped at {@value #POOL_SIZE}: the cached contexts of
- *       {@link AbstractNodeIT} keep their pools open in the same JVM, and TEST allows 100 connections.</li>
+ *   <li>Each node's connection pool is capped at {@code AbstractNodeIT.IT_POOL_SIZE}, like a cached
+ *       context of {@link AbstractNodeIT}: those keep their pools open in the same JVM, and TEST allows
+ *       100 connections. Hikari opens the whole pool up front, so the default of 10 would hold 40
+ *       connections for a 4-node cluster.</li>
  *   <li>Missing TEST database: skipped locally, fails on CI (same rule as {@link AbstractNodeIT}).</li>
  * </ul>
  *
@@ -67,12 +71,6 @@ public final class NodeCluster implements AutoCloseable {
 
     /** Default wait for propagation; generous so a slow CI runner does not fail the build. */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(20);
-
-    /**
-     * Connections per node. Hikari opens the whole pool up front (minimumIdle = maximumPoolSize), so the
-     * default of 10 would hold 40 connections for a 4-node cluster.
-     */
-    static final int POOL_SIZE = 4;
 
     private static final String PRIMARY_NODE = "S1";
     private static final List<String> ALL_NODES = List.of("S1", "S2", "S3", "S4");
@@ -191,16 +189,16 @@ public final class NodeCluster implements AutoCloseable {
     }
 
     /**
-     * Stops every node, the primary last. A node that fails to stop does not keep the others running:
+     * Stops every node: replicas in reverse start order, then the primary {@code S1} last, whatever order
+     * the nodes were started or restarted in. A node that fails to stop does not keep the others running:
      * every node is stopped, then the first failure is thrown with the later ones suppressed.
      */
     @Override
     public void close() {
-        List<String> running = new ArrayList<>(contexts.keySet());
         RuntimeException failure = null;
-        for (int i = running.size() - 1; i >= 0; i--) {
+        for (String id : stopOrder(contexts.keySet())) {
             try {
-                stop(running.get(i));
+                stop(id);
             } catch (RuntimeException e) {
                 if (failure == null) {
                     failure = e;
@@ -212,6 +210,16 @@ public final class NodeCluster implements AutoCloseable {
         if (failure != null) {
             throw failure;
         }
+    }
+
+    /** Running nodes in reverse start order, with the primary moved to the end. */
+    static List<String> stopOrder(Collection<String> runningInStartOrder) {
+        List<String> order = new ArrayList<>(runningInStartOrder);
+        Collections.reverse(order);
+        if (order.remove(PRIMARY_NODE)) {
+            order.add(PRIMARY_NODE);
+        }
+        return order;
     }
 
     public static CommandRequest createProduct(String productCode, String productName) {
@@ -236,7 +244,7 @@ public final class NodeCluster implements AutoCloseable {
                 "--spring.datasource.url=" + AbstractNodeIT.databaseUrl(databaseName(id)),
                 "--spring.datasource.username=" + AbstractNodeIT.DB_USER,
                 "--spring.datasource.password=" + AbstractNodeIT.DB_PASSWORD,
-                "--spring.datasource.hikari.maximum-pool-size=" + POOL_SIZE,
+                "--spring.datasource.hikari.maximum-pool-size=" + AbstractNodeIT.IT_POOL_SIZE,
                 "--spring.main.banner-mode=off",
                 // Logging is shared by the JVM: the [inventory-node-Sn] tag would name the last node
                 // started, not the one logging. Replication logs carry node_id= themselves.
@@ -244,8 +252,8 @@ public final class NodeCluster implements AutoCloseable {
                 "--node.id=" + id,
                 "--node.role=" + (PRIMARY_NODE.equals(id) ? "PRIMARY" : "REPLICA"),
                 "--node.grpc-port=" + ports.get(id),
-                // Safe startup (TV1-06) off, as in AbstractNodeIT: a fresh S1 would wait for every peer, and
-                // peers outside the cluster never answer. Ignored while the property does not exist yet.
+                // Safe startup off, as in AbstractNodeIT: a fresh S1 would wait for every peer, and peers
+                // outside the cluster never answer.
                 "--node.startup-check.enabled=false"));
         for (String peer : ALL_NODES) {
             Integer port = ports.get(peer);
