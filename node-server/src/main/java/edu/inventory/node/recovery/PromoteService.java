@@ -186,6 +186,11 @@ public class PromoteService {
             }
             Map<String, PeerStatus> reachable = new LinkedHashMap<>();
             for (var entry : futures.entrySet()) {
+                // Future.get() on a finished future ignores the interrupt flag, so check it here: an
+                // interrupted promote must not go on without knowing whether a serving primary answers.
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new NodeUnavailableException("Interrupted while querying peers during promote");
+                }
                 try {
                     entry.getValue().get().ifPresent(peer -> reachable.put(entry.getKey(), peer));
                 } catch (InterruptedException e) {
