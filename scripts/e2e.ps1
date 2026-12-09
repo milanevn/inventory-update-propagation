@@ -15,9 +15,11 @@
   T08  Network loss between S1 and S2: S1 cannot reach S2 while it keeps taking writes; S2 catches
        up after the link is back.
   T09  Crash of S2 after it committed, before S1 got the ACK. The state that crash leaves (S2 has the
-       event, S1's cursor for S2 has not moved) is made deterministic: both nodes are stopped and S1's
-       cursor for S2 is set back with psql. S1 then sends the events again; S2 must not apply them
-       twice.
+       event, S1's cursor for S2 has not moved) is made deterministic instead of hoping to hit that
+       moment: the script waits until S2 committed the event and S1 stored the ACK (both read from
+       PostgreSQL), stops both nodes and sets S1's cursor for S2 back with psql, checking the new value.
+       After the restart it waits until S1's cursor for S2 passes the event again (S1 resent it and got
+       the answer), and only then checks the DUPLICATE answer and the quantity.
   T13  S1 crashes while its latest update reached no replica (part before promote): promote is
        refused while S1 answers; with S1 down writes are refused and replicas still serve reads.
        Promote itself is not run: it cannot be undone on the dev cluster yet. Afterwards S1 is
@@ -26,6 +28,10 @@
        own while the other nodes keep running.
   T21  S3 (or S4 with -Node S4) is down while S1 takes writes; the other nodes keep working and the
        node catches up after it returns, nothing lost and nothing applied twice.
+
+  After every restart scripts\fault.ps1 waits until the node's startup check is done. A write that
+  still gets UNAVAILABLE or DEADLINE_EXCEEDED is sent again with the same request_id (the node answers
+  a repeat from processed_requests, never applies it twice) until -TimeoutSec.
 
   S4 receives only whole batches (batchSize, default 3): to check that S4 caught up, the script adds
   stock-in of 1 until the open batch is full. The expected quantity counts those writes.
@@ -145,11 +151,23 @@ function Wait-Until([scriptblock]$condition, [int]$seconds = $TimeoutSec) {
     }
 }
 
-# Sends a write that the scenario depends on; a failure stops the scenario. Returns the committed seq.
+# Sends a write that the scenario depends on; returns the committed seq. When the CLI gives up with an
+# unknown outcome (UNAVAILABLE or DEADLINE_EXCEEDED, e.g. a node just restarted), the same request is
+# sent again with its request_id until -TimeoutSec; any other failure stops the scenario.
 function Invoke-Write([string[]]$arguments, [long]$delta) {
-    $r = Invoke-Cli $arguments
-    $committed = $r.Lines | Where-Object { $_ -match '^committed: .* seq=(\d+)' } | Select-Object -First 1
-    if ($r.Code -ne 0 -or -not $committed) { throw "write failed: cli $($arguments -join ' ')" }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $send = $arguments
+    while ($true) {
+        $r = Invoke-Cli $send
+        $committed = $r.Lines | Where-Object { $_ -match '^committed: .* seq=(\d+)' } | Select-Object -First 1
+        if ($r.Code -eq 0 -and $committed) { break }
+        $retry = $r.Lines | Where-Object { $_ -match 'retry later with --request-id (\S+)' } | Select-Object -First 1
+        if (-not $retry -or (Get-Date) -ge $deadline) { throw "write failed: cli $($send -join ' ')" }
+        $null = $retry -match 'retry later with --request-id (\S+)'
+        $send = $arguments + @('--request-id', $Matches[1])
+        Write-Out '  outcome unknown: sending the same request again'
+        Start-Sleep -Seconds 1
+    }
     $script:Expected += $delta
     $null = $committed -match 'seq=(\d+)'
     return [long]$Matches[1]
@@ -193,14 +211,19 @@ function Invoke-Fault([string]$action, [string]$target, [hashtable]$extra) {
     Write-Out $line
     $parameters = @{ Node = $target }
     if ($extra) { foreach ($k in $extra.Keys) { $parameters[$k] = $extra[$k] } }
-    $global:LASTEXITCODE = 0
-    # 6>&1 also takes the Write-Host lines of fault.ps1 and the scripts it runs into the evidence.
-    & (Join-Path $scripts 'fault.ps1') $action @parameters 6>&1 | ForEach-Object { Write-Out "    | $_" }
-    if ($LASTEXITCODE -ne 0) { throw "fault.ps1 $action -Node $target failed (exit $LASTEXITCODE)" }
+    # The undo is registered before the fault is injected: if fault.ps1 fails half way (node already
+    # stopped or restarted with other peers), the finally block at the end still undoes it.
     switch ($action) {
         'stop-node' { $script:Undo["$target/node"] = 'start-node' }
         'cut' { $script:Undo["$target/node"] = 'heal' }
         'stop-db' { $script:Undo["$target/db"] = 'start-db' }
+    }
+    $global:LASTEXITCODE = 0
+    # 6>&1 also takes the Write-Host lines of fault.ps1 and the scripts it runs into the evidence.
+    & (Join-Path $scripts 'fault.ps1') $action @parameters 6>&1 | ForEach-Object { Write-Out "    | $_" }
+    if ($LASTEXITCODE -ne 0) { throw "fault.ps1 $action -Node $target failed (exit $LASTEXITCODE)" }
+    # An undo is forgotten only once it succeeded.
+    switch ($action) {
         'start-node' { $script:Undo.Remove("$target/node") }
         'heal' { $script:Undo.Remove("$target/node") }
         'start-db' { $script:Undo.Remove("$target/db") }
@@ -258,29 +281,52 @@ function Invoke-T08 {
     Show-Snapshot 'after' $code
 }
 
+# S1's cursor for S2 (replication_progress.last_acked_seq), read from S1's database.
+function Get-S1CursorForS2 {
+    return [long]"$(Invoke-Psql 'S1' "SELECT last_acked_seq FROM replication_progress WHERE peer_id = 'S2'")"
+}
+
+function Get-S2Applied { return [long]"$(Invoke-Psql 'S2' 'SELECT last_applied_seq FROM node_state')" }
+
 function Invoke-T09 {
     $code = New-Product
     $seq = Invoke-Write @('stock-in', $code, '7') 7
     if (-not (Wait-CaughtUp @('S2') $code)) { throw 'S2 did not catch up before the fault' }
+    # Durable state before the crash, read from PostgreSQL and not from timing: S2 committed seq and S1
+    # stored the ACK for it. Only then is setting the cursor back the exact state of a lost ACK.
+    if (-not (Wait-Until { (Get-S2Applied) -ge $seq -and (Get-S1CursorForS2) -ge $seq })) {
+        throw "S2 last_applied_seq=$(Get-S2Applied), S1 cursor for S2=$(Get-S1CursorForS2); expected both >= $seq"
+    }
     Show-Snapshot 'before' $code
 
     Write-Step "Crash S1 and S2 with seq $seq committed on S2, then put S1's cursor for S2 back to $($seq - 1) (ACK never arrived)"
+    Write-Out '  How: the moment between the commit on S2 and the ACK on S1 is too short to hit, so the state it leaves is'
+    Write-Out "  made with psql on S1's database while both nodes are down: replication_progress.last_acked_seq for S2 = seq - 1."
     Invoke-Fault 'stop-node' 'S1'
     Invoke-Fault 'stop-node' 'S2'
-    $cursor = Invoke-Psql 'S1' "SELECT last_acked_seq FROM replication_progress WHERE peer_id = 'S2'"
-    Write-Out "  S1 cursor for S2 before: $cursor"
+    Write-Out "  S1 cursor for S2 before: $(Get-S1CursorForS2)"
     $null = Invoke-Psql 'S1' "UPDATE replication_progress SET last_acked_seq = $($seq - 1), retry_count = 0, next_retry_at = NULL, last_error = NULL WHERE peer_id = 'S2'"
-    Write-Out "  S1 cursor for S2 now: $(Invoke-Psql 'S1' "SELECT last_acked_seq FROM replication_progress WHERE peer_id = 'S2'")"
-    $applied = Invoke-Psql 'S2' 'SELECT last_applied_seq FROM node_state'
-    Assert-True "S2 still has seq $seq after the crash (committed before the ACK)" ([long]"$applied" -ge $seq) "S2 last_applied_seq=$applied"
+    $cursor = Get-S1CursorForS2
+    Write-Out "  S1 cursor for S2 now: $cursor"
+    if ($cursor -ne $seq - 1) { throw "S1 cursor for S2 is $cursor after the update, expected $($seq - 1)" }
+    $applied = Get-S2Applied
+    Assert-True "S2 still has seq $seq after the crash (committed before the ACK)" ($applied -ge $seq) "S2 last_applied_seq=$applied"
 
     Write-Step 'Start S2, then S1; S1 sends the unacknowledged events again'
     Invoke-Fault 'start-node' 'S2'
     Invoke-Fault 'start-node' 'S1'
-    Assert-True 'S2 is caught up and the quantity is not doubled' (Wait-CaughtUp @('S2', 'S3') $code) "expected quantity $script:Expected"
-    $resent = Select-String -Path (Join-Path $logs 's1.log') -Pattern "acked destination=S2 code=DUPLICATE .*seq=$seq\.\." | Select-Object -First 1
-    Assert-True "S1 resent seq $seq and S2 answered DUPLICATE" ([bool]$resent) 'no "acked destination=S2 code=DUPLICATE" line in logs\s1.log'
+    # The resend is proven by S1's cursor for S2 passing seq again, not by waiting a fixed time.
+    $acked = Wait-Until { (Get-S1CursorForS2) -ge $seq }
+    Assert-True "S1 resent seq $seq and stored S2's answer (cursor for S2 >= $seq)" $acked "S1 cursor for S2=$(Get-S1CursorForS2)"
+    $pattern = "acked destination=S2 code=DUPLICATE .*seq=$seq\.\."
+    $log = Join-Path $logs 's1.log'
+    $null = Wait-Until { Select-String -Path $log -Pattern $pattern -Quiet } 10
+    $resent = Select-String -Path $log -Pattern $pattern | Select-Object -First 1
+    Assert-True "S2 answered DUPLICATE to the resent seq $seq" ([bool]$resent) "no line matching '$pattern' in logs\s1.log"
     if ($resent) { Write-Out "    | $($resent.Line.Trim())" }
+    $after = Get-S2Applied
+    Assert-True 'S2 applied nothing again: last_applied_seq unchanged' ($after -eq $applied) "before=$applied after=$after"
+    Assert-True 'S2 and S3 are caught up and the quantity is not doubled' (Wait-CaughtUp @('S2', 'S3') $code) "expected quantity $script:Expected"
     Show-Snapshot 'after' $code
 }
 
@@ -298,7 +344,11 @@ function Invoke-T13 {
     Write-Step 'Latest update reaches no replica: cut S1 from S2 and S3, write, then crash S1'
     Invoke-Fault 'cut' 'S1' @{ Peers = @('S2', 'S3') }
     $last = Invoke-Write @('stock-out', $code, '3') -3
-    Start-Sleep -Seconds 7
+    # S1 has tried to send seq $last to S2 and S3 (S3 after its delay) and failed: from then on, the
+    # replicas not having it is the result of the cut, not of a check made too early.
+    $log = Join-Path $logs 's1.log'
+    $tried = Wait-Until { @('S2', 'S3' | Where-Object { Select-String -Path $log -Pattern "send failed destination=$_ epoch=\d+ seq=\d+\.\.$last " -Quiet }).Count -eq 2 }
+    Assert-True "S1 tried to send seq $last to S2 and S3 and failed" $tried "no 'send failed destination=S2/S3 ... seq=..$last' in logs\s1.log"
     $status = Get-ClusterStatus
     $behind = @('S2', 'S3', 'S4' | Where-Object { $status[$_].Applied -lt $last }).Count -eq 3
     Assert-True "seq $last is only on S1" $behind ''
