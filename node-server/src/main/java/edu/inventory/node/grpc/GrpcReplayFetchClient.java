@@ -5,7 +5,7 @@ import edu.inventory.domain.EventFetchTransport.FetchBatch;
 import edu.inventory.node.recovery.ReplayFetchClient;
 import org.springframework.stereotype.Component;
 
-/** Adapter from {@link EventFetchTransport} to {@link ReplayFetchClient} for {@code ReplayService}. */
+/** Adapter from {@link EventFetchTransport} to {@link ReplayFetchClient} for {@code recovery}. */
 @Component
 public class GrpcReplayFetchClient implements ReplayFetchClient {
 

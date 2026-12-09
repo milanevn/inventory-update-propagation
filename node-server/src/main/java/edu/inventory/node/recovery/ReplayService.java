@@ -123,6 +123,11 @@ public class ReplayService {
         }
 
         if ("QUARANTINED".equals(state.status())) {
+            if (state.lastIssuedSeq() > 0) {
+                // Stepped-down old primary still holds local writes: OldPrimaryRecoveryService (TV4-04)
+                // must log its lost-updates list before wiping local data.
+                return false;
+            }
             Optional<PeerStatus> primary = findServingPrimary(state.epoch());
             if (primary.isEmpty()) {
                 return false;
@@ -150,7 +155,8 @@ public class ReplayService {
                 return false;
             }
             NodeState locked = nodeState.lockForWrite();
-            if (!"REPLICA".equals(locked.role()) || !"QUARANTINED".equals(locked.status())) {
+            if (!"REPLICA".equals(locked.role()) || !"QUARANTINED".equals(locked.status())
+                    || locked.lastIssuedSeq() > 0) {
                 return false;
             }
             recoveryRepository.clearAllDataForReplay();

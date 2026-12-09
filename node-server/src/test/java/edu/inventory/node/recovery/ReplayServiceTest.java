@@ -191,6 +191,25 @@ class ReplayServiceTest {
         verify(nodeState, never()).read();
     }
 
+    @Test void leavesSteppedDownOldPrimaryWithIssuedSeqUntouchedForLostUpdateLogging() {
+        NodeStateRepository nodeState = mock(NodeStateRepository.class);
+        when(nodeState.read()).thenReturn(new NodeState("REPLICA", 1, 4, 4, "QUARANTINED"));
+        RecoveryRepository recoveryRepo = mock(RecoveryRepository.class);
+        ReplayFetchClient fetchClient = mock(ReplayFetchClient.class);
+        PeerStatusClient peers = id -> "S2".equals(id)
+                ? Optional.of(new PeerStatus("S2", "PRIMARY", 2, 5, 5, "READY"))
+                : Optional.empty();
+
+        ReplayService service = service("S1", nodeState, recoveryRepo, mock(EventApplier.class),
+                mock(InvariantRepository.class), peers, fetchClient, openGate(),
+                mock(ApplicationEventPublisher.class));
+
+        assertFalse(service.recoverOnce());
+        verify(recoveryRepo, never()).clearAllDataForReplay();
+        verify(nodeState, never()).resetForReplay();
+        verify(fetchClient, never()).fetchEvents(any(), any(), anyLong(), anyLong(), anyInt());
+    }
+
     private ReplayService service(String id, NodeStateRepository nodeState, RecoveryRepository recoveryRepo,
                                   EventApplier applier, InvariantRepository invariantRepo,
                                   PeerStatusClient peers, ReplayFetchClient fetchClient,

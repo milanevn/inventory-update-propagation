@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * Fetches committed events from a source node during recovery replay
- * (docs/thiet-ke.md, section 6 "Phục hồi dữ liệu").
+ * (docs/thiet-ke.md, section 6 "Phục hồi dữ liệu" & "Primary cũ quay lại").
  */
 public interface EventFetchTransport {
 
