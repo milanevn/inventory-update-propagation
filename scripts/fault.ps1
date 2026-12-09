@@ -77,21 +77,28 @@ function Wait-StartupCheck {
     Write-Host "$Node startup check done: takes writes and events"
 }
 
-# Restarts the node with the given PEER_* overrides (name -> host:port); the console's own values are
-# restored afterwards, so nothing leaks into later commands.
+# Sets an environment variable of this process, or removes it when the value is empty. Not
+# [Environment]::SetEnvironmentVariable($name, $null): PowerShell 7 leaves the variable set to an empty
+# string, and a node then fails with "Peer address is required".
+function Set-EnvValue([string]$name, [string]$value) {
+    if ($value) { Set-Item "Env:$name" $value } else { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+}
+
+# Restarts the node with the given PEER_* overrides (name -> host:port, empty = unset); the console's own
+# values are restored afterwards, so nothing leaks into later commands.
 function Restart-Node([hashtable]$peerOverrides, [int]$port) {
     Invoke-Script 'stop-local.ps1' @{ Node = $Node }
     $saved = @{}
     foreach ($name in $peerOverrides.Keys) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $peerOverrides[$name])
+        Set-EnvValue $name $peerOverrides[$name]
     }
     try {
         $parameters = @{ Node = $Node; TimeoutSec = $TimeoutSec }
         if ($port) { $parameters.GrpcPort = $port }
         Invoke-Script 'run-local.ps1' $parameters
     } finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in $saved.Keys) { Set-EnvValue $name $saved[$name] }
     }
     Wait-StartupCheck
 }
