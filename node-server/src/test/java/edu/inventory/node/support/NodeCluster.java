@@ -196,11 +196,19 @@ public final class NodeCluster implements AutoCloseable {
 
     /** Starts a stopped node again on the same port and database (no Flyway clean). */
     public void restart(String nodeId) {
+        restart(nodeId, false);
+    }
+
+    /**
+     * Starts a stopped node again on the same port and database, optionally enabling the safe startup
+     * check ({@code node.startup-check.enabled}) so a stored primary checks peer epochs before opening.
+     */
+    public void restart(String nodeId, boolean startupCheckEnabled) {
         String id = known(nodeId);
         if (contexts.containsKey(id)) {
             throw new IllegalStateException(id + " is running; stop it first");
         }
-        startNode(id);
+        startNode(id, startupCheckEnabled);
     }
 
     /** Wipes a stopped node's database (Flyway clean) to simulate database loss before {@link #restart}. */
@@ -264,6 +272,10 @@ public final class NodeCluster implements AutoCloseable {
     }
 
     private void startNode(String id) {
+        startNode(id, false);
+    }
+
+    private void startNode(String id, boolean startupCheckEnabled) {
         List<String> args = new ArrayList<>(List.of(
                 "--spring.datasource.url=" + AbstractNodeIT.databaseUrl(databaseName(id)),
                 "--spring.datasource.username=" + AbstractNodeIT.DB_USER,
@@ -276,9 +288,8 @@ public final class NodeCluster implements AutoCloseable {
                 "--node.id=" + id,
                 "--node.role=" + (PRIMARY_NODE.equals(id) ? "PRIMARY" : "REPLICA"),
                 "--node.grpc-port=" + ports.get(id),
-                // Safe startup off, as in AbstractNodeIT: a fresh S1 would wait for every peer, and peers
-                // outside the cluster never answer.
-                "--node.startup-check.enabled=false"));
+                // Safe startup off by default, as in AbstractNodeIT: a fresh S1 would wait for every peer.
+                "--node.startup-check.enabled=" + startupCheckEnabled));
         for (String peer : ALL_NODES) {
             Integer port = ports.get(peer);
             String address = port == null ? AbstractNodeIT.UNREACHABLE_PEER : "localhost:" + port;

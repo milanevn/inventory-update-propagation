@@ -122,7 +122,24 @@ Như 6.1; ứng viên là node mới nhất trong S3, S4, tuyến lan truyền �
 
 ### 6.3. Primary cũ quay lại
 
-Khởi động lại node như bình thường; node tự chuyển thành replica, in danh sách cập nhật đã mất và đồng bộ lại (thiết kế: [Primary cũ quay lại](thiet-ke.md#primary-cũ-quay-lại)).
+Sau khi cụm đã `promote` một node khác lên primary ở epoch mới (ví dụ `S2` ở epoch `2`, hoặc `S3` ở epoch `3`), primary cũ (ví dụ `S1` ở epoch `1`) quay lại theo hai tình huống (thiết kế: [Primary cũ quay lại](thiet-ke.md#primary-cũ-quay-lại)):
+
+1. **Khởi động lại sau khi sập:** chạy lại node như bình thường bằng `.\scripts\run-local.ps1 -Node S1` (hoặc `.\scripts\run-node.ps1 -Id S1` trên nhiều máy). Bước khởi động an toàn (`StartupCheck`) hỏi `GetStatus` các peer; thấy peer ở epoch lớn hơn, node tự chuyển `role = REPLICA`, `status = QUARANTINED` trước khi mở nhận ghi.
+2. **Đang chạy và chỉ mất mạng trong lúc promote:** khi mạng thông lại, ngay khi node nhận `STALE_EPOCH` hoặc thấy epoch cao hơn qua `ApplyEvents` / `GetStatus` / `FetchEvents`, node tự hạ ngay về `REPLICA` (`QUARANTINED`) và ngừng nhận ghi.
+
+Ngay sau khi tự hạ vai trò, worker phục hồi primary cũ liên lạc primary mới qua `FetchEvents`, tìm `start_seq` của epoch kế tiếp sau epoch cũ trong lịch sử `EPOCH_START` của primary mới, **ghi log danh sách cập nhật đã mất (`LOST UPDATES` / `LOST UPDATE`) trước khi xóa dữ liệu**, rồi xóa sạch dữ liệu cũ, replay toàn bộ từ primary mới, kiểm tra bất biến và trở về `REPLICA` + `READY` (nhận cập nhật mới theo chính sách ngay lập tức).
+
+Kiểm tra danh sách cập nhật đã mất và xác nhận node đã đồng bộ xong:
+
+```powershell
+Get-Content logs\s1.log -Encoding UTF8 | Select-String 'stepping down|LOST UPDATE|old-primary'
+java -jar cli-client/target/cli-client.jar status
+java -jar cli-client/target/cli-client.jar inventory
+psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT role, epoch, last_issued_seq, last_applied_seq, status FROM node_state"
+psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT epoch, start_seq, node_id, s4_source_node FROM epoch_history ORDER BY epoch"
+```
+
+Kết quả mong đợi: `cli status` báo `S1` có `role=REPLICA`, `epoch` khớp primary mới, `status=READY`; tồn kho `cli inventory` trên `S1` khớp primary mới (không còn các ghi cục bộ bị cô lập); lệnh ghi gửi thẳng tới `S1` bị từ chối bằng `FAILED_PRECONDITION`, còn lệnh ghi gửi qua CLI tới primary mới lan truyền ngay về `S1`.
 
 ### 6.4. Replica hỏng hoặc mất dữ liệu
 
