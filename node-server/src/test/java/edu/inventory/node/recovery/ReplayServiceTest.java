@@ -14,6 +14,7 @@ import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.RecoveryDataCleared;
 import edu.inventory.node.core.StartupGate;
+import edu.inventory.node.recovery.OldPrimaryRecoveryService.LostUpdatesAnalysis;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.replication.ReplicationTransportException;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -191,26 +193,96 @@ class ReplayServiceTest {
         verify(nodeState, never()).read();
     }
 
-    @Test void leavesSteppedDownOldPrimaryWithIssuedSeqUntouchedForLostUpdateLogging() {
+    @Test void delegatesSteppedDownOldPrimaryToOldPrimaryRecoveryBeforeReplaying() {
         NodeStateRepository nodeState = mock(NodeStateRepository.class);
-        when(nodeState.read()).thenReturn(new NodeState("REPLICA", 1, 4, 4, "QUARANTINED"));
+        NodeState quarantined = new NodeState("REPLICA", 1, 4, 4, "QUARANTINED");
+        NodeState restoringZero = new NodeState("REPLICA", 1, 0, 0, "RESTORING");
+        NodeState restoringAt2 = new NodeState("REPLICA", 2, 0, 2, "RESTORING");
+        when(nodeState.read()).thenReturn(quarantined, restoringZero);
+        when(nodeState.lockForWrite()).thenReturn(restoringZero, restoringAt2);
+
+        RecoveryRepository recoveryRepo = mock(RecoveryRepository.class);
+        EventApplier applier = mock(EventApplier.class);
+        InvariantRepository invariantRepo = mock(InvariantRepository.class);
+        when(invariantRepo.findViolations()).thenReturn(List.of());
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+
+        PeerStatus primary = new PeerStatus("S2", "PRIMARY", 2, 2, 2, "READY");
+        PeerStatusClient peers = id -> "S2".equals(id) ? Optional.of(primary) : Optional.empty();
+        OldPrimaryRecoveryService oldPrimary = mock(OldPrimaryRecoveryService.class);
+        when(oldPrimary.prepareForReplay(quarantined, primary))
+                .thenReturn(Optional.of(new LostUpdatesAnalysis(OptionalLong.of(2L), OptionalLong.of(2L), List.of())));
+
+        EventEnvelope e1 = codec.envelope(UUID.randomUUID(), 1, 1, UUID.randomUUID(),
+                new ProductCreated("P-01", "Laptop", "pcs"));
+        EventEnvelope e2 = codec.envelope(UUID.randomUUID(), 2, 2, null, new EpochStarted("S2", "S2"));
+        ReplayFetchClient fetchClient = (source, requester, epoch, afterSeq, limit) ->
+                new FetchBatch(List.of(e1, e2), 2);
+
+        ReplayService service = service("S1", nodeState, recoveryRepo, oldPrimary, applier, invariantRepo,
+                peers, fetchClient, openGate(), publisher);
+
+        assertTrue(service.recoverOnce());
+
+        verify(oldPrimary).prepareForReplay(quarantined, primary);
+        verify(recoveryRepo, never()).clearAllDataForReplay();
+        verify(applier).apply(e1, NOW);
+        verify(applier).apply(e2, NOW);
+        verify(nodeState).markReadyFromRestoring();
+    }
+
+    @Test void doesNotReplayWhenOldPrimaryPreparationDefers() {
+        NodeStateRepository nodeState = mock(NodeStateRepository.class);
+        NodeState quarantined = new NodeState("REPLICA", 1, 4, 4, "QUARANTINED");
+        when(nodeState.read()).thenReturn(quarantined);
         RecoveryRepository recoveryRepo = mock(RecoveryRepository.class);
         ReplayFetchClient fetchClient = mock(ReplayFetchClient.class);
-        PeerStatusClient peers = id -> "S2".equals(id)
-                ? Optional.of(new PeerStatus("S2", "PRIMARY", 2, 5, 5, "READY"))
-                : Optional.empty();
+        PeerStatus primary = new PeerStatus("S2", "PRIMARY", 2, 5, 5, "READY");
+        PeerStatusClient peers = id -> "S2".equals(id) ? Optional.of(primary) : Optional.empty();
+        OldPrimaryRecoveryService oldPrimary = mock(OldPrimaryRecoveryService.class);
+        when(oldPrimary.prepareForReplay(quarantined, primary)).thenReturn(Optional.empty());
 
-        ReplayService service = service("S1", nodeState, recoveryRepo, mock(EventApplier.class),
+        ReplayService service = service("S1", nodeState, recoveryRepo, oldPrimary, mock(EventApplier.class),
                 mock(InvariantRepository.class), peers, fetchClient, openGate(),
                 mock(ApplicationEventPublisher.class));
 
         assertFalse(service.recoverOnce());
+        verify(oldPrimary).prepareForReplay(quarantined, primary);
         verify(recoveryRepo, never()).clearAllDataForReplay();
         verify(nodeState, never()).resetForReplay();
         verify(fetchClient, never()).fetchEvents(any(), any(), anyLong(), anyLong(), anyInt());
     }
 
+    @Test void advancesEpochToPrimaryEpochOnFinishRecoveryWhenEventsDidNotCarryHigherEpoch() {
+        NodeStateRepository nodeState = mock(NodeStateRepository.class);
+        NodeState restoringAt0 = new NodeState("REPLICA", 1, 0, 0, "RESTORING");
+        when(nodeState.read()).thenReturn(restoringAt0);
+        when(nodeState.lockForWrite()).thenReturn(restoringAt0);
+        InvariantRepository invariantRepo = mock(InvariantRepository.class);
+        when(invariantRepo.findViolations()).thenReturn(List.of());
+        PeerStatusClient peers = id -> "S2".equals(id)
+                ? Optional.of(new PeerStatus("S2", "PRIMARY", 2, 0, 0, "READY"))
+                : Optional.empty();
+        ReplayFetchClient emptyFetch = (source, requester, epoch, afterSeq, limit) -> new FetchBatch(List.of(), 0);
+
+        ReplayService service = service("S3", nodeState, mock(RecoveryRepository.class), mock(EventApplier.class),
+                invariantRepo, peers, emptyFetch, openGate(), mock(ApplicationEventPublisher.class));
+
+        assertTrue(service.recoverOnce());
+        verify(nodeState).advanceEpoch(2L);
+        verify(nodeState).markReadyFromRestoring();
+    }
+
     private ReplayService service(String id, NodeStateRepository nodeState, RecoveryRepository recoveryRepo,
+                                  EventApplier applier, InvariantRepository invariantRepo,
+                                  PeerStatusClient peers, ReplayFetchClient fetchClient,
+                                  StartupGate gate, ApplicationEventPublisher publisher) {
+        return service(id, nodeState, recoveryRepo, mock(OldPrimaryRecoveryService.class), applier,
+                invariantRepo, peers, fetchClient, gate, publisher);
+    }
+
+    private ReplayService service(String id, NodeStateRepository nodeState, RecoveryRepository recoveryRepo,
+                                  OldPrimaryRecoveryService oldPrimaryRecoveryService,
                                   EventApplier applier, InvariantRepository invariantRepo,
                                   PeerStatusClient peers, ReplayFetchClient fetchClient,
                                   StartupGate gate, ApplicationEventPublisher publisher) {
@@ -227,7 +299,7 @@ class ReplayServiceTest {
         };
         return new ReplayService(
                 new NodeProperties(id, "REPLICA", 9103),
-                nodeState, recoveryRepo, applier, invariantRepo, peers, fetchClient,
+                nodeState, recoveryRepo, oldPrimaryRecoveryService, applier, invariantRepo, peers, fetchClient,
                 gate, Clock.fixed(NOW, ZoneOffset.UTC), publisher, txManager);
     }
 

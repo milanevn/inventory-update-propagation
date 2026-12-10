@@ -56,6 +56,7 @@ public class ReplayService {
     private final NodeProperties properties;
     private final NodeStateRepository nodeState;
     private final RecoveryRepository recoveryRepository;
+    private final OldPrimaryRecoveryService oldPrimaryRecoveryService;
     private final EventApplier applier;
     private final InvariantRepository invariantRepository;
     private final PeerStatusClient peerStatusClient;
@@ -68,6 +69,7 @@ public class ReplayService {
     public ReplayService(NodeProperties properties,
                          NodeStateRepository nodeState,
                          RecoveryRepository recoveryRepository,
+                         OldPrimaryRecoveryService oldPrimaryRecoveryService,
                          EventApplier applier,
                          InvariantRepository invariantRepository,
                          PeerStatusClient peerStatusClient,
@@ -79,6 +81,7 @@ public class ReplayService {
         this.properties = properties;
         this.nodeState = nodeState;
         this.recoveryRepository = recoveryRepository;
+        this.oldPrimaryRecoveryService = oldPrimaryRecoveryService;
         this.applier = applier;
         this.invariantRepository = invariantRepository;
         this.peerStatusClient = peerStatusClient;
@@ -123,16 +126,18 @@ public class ReplayService {
         }
 
         if ("QUARANTINED".equals(state.status())) {
-            if (state.lastIssuedSeq() > 0) {
-                // Stepped-down old primary still holds local writes: OldPrimaryRecoveryService (TV4-04)
-                // must log its lost-updates list before wiping local data.
-                return false;
-            }
             Optional<PeerStatus> primary = findServingPrimary(state.epoch());
             if (primary.isEmpty()) {
                 return false;
             }
-            if (!beginRecoveryFromQuarantined()) {
+            if (state.lastIssuedSeq() > 0) {
+                if (primary.get().epoch() <= state.epoch()) {
+                    return false;
+                }
+                if (oldPrimaryRecoveryService.prepareForReplay(state, primary.get()).isEmpty()) {
+                    return false;
+                }
+            } else if (!beginRecoveryFromQuarantined()) {
                 return false;
             }
             return replayUntilCaughtUp(primary.get());
@@ -208,7 +213,7 @@ public class ReplayService {
                     ? afterSeq
                     : batch.events().get(batch.events().size() - 1).seq();
             if (currentSeq >= batch.highWatermarkSeq()) {
-                return finishRecovery();
+                return finishRecovery(primary.epoch());
             }
             if (batch.events().isEmpty()) {
                 // Defensive guard against a spinning loop if a peer reports a higher watermark with an empty batch.
@@ -258,7 +263,7 @@ public class ReplayService {
         }
     }
 
-    private boolean finishRecovery() {
+    private boolean finishRecovery(long primaryEpoch) {
         return Boolean.TRUE.equals(tx.execute(status -> {
             if (!startupGate.isOpen()) {
                 return false;
@@ -274,12 +279,17 @@ public class ReplayService {
                         properties.id(), violations);
                 return false;
             }
+            long finalEpoch = locked.epoch();
+            if (primaryEpoch > finalEpoch) {
+                nodeState.advanceEpoch(primaryEpoch);
+                finalEpoch = primaryEpoch;
+            }
             nodeState.markReadyFromRestoring();
             if (locked.lastAppliedSeq() > 0) {
                 publisher.publishEvent(new EventsCommitted(locked.lastAppliedSeq()));
             }
             log.info("node_id={} recovery completed RESTORING -> READY epoch={} last_applied_seq={}",
-                    properties.id(), locked.epoch(), locked.lastAppliedSeq());
+                    properties.id(), finalEpoch, locked.lastAppliedSeq());
             return true;
         }));
     }

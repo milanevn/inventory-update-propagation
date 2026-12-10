@@ -8,10 +8,13 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Background worker driving replica recovery replay (docs/thiet-ke.md, section 6 "Phục hồi dữ liệu",
@@ -27,6 +30,7 @@ public class ReplayWorker implements SmartLifecycle {
     private final NodeProperties properties;
     private final ReplayService replayService;
     private final boolean autoStartup;
+    private final AtomicBoolean wakePending = new AtomicBoolean(false);
     private volatile boolean running;
     private ScheduledExecutorService scheduler;
 
@@ -36,6 +40,25 @@ public class ReplayWorker implements SmartLifecycle {
         this.properties = properties;
         this.replayService = replayService;
         this.autoStartup = autoStartup;
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onSteppedDown(OldPrimarySteppedDown event) {
+        wakeUp();
+    }
+
+    /** Triggers an immediate recovery pass on the background thread (coalesced if already queued). */
+    public void wakeUp() {
+        ScheduledExecutorService current = scheduler;
+        if (!running || current == null || current.isShutdown()) {
+            return;
+        }
+        if (wakePending.compareAndSet(false, true)) {
+            current.execute(() -> {
+                wakePending.set(false);
+                runSafely();
+            });
+        }
     }
 
     @Override
@@ -77,6 +100,7 @@ public class ReplayWorker implements SmartLifecycle {
             return;
         }
         running = false;
+        wakePending.set(false);
         ScheduledExecutorService current = scheduler;
         scheduler = null;
         if (current != null) {
