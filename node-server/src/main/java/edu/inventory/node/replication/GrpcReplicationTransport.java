@@ -180,6 +180,22 @@ public class GrpcReplicationTransport implements ReplicationTransport, PeerStatu
         channels.clear();
     }
 
+    /**
+     * Test-only: redirects {@code destinationNode}'s channel to {@code host:port} (for example
+     * {@code localhost:1} to simulate an asymmetric network partition between running nodes in
+     * {@code NodeCluster}, or back to the peer's real port to heal the partition).
+     */
+    void overridePeerChannelForTest(String destinationNode, String host, int port) {
+        String destination = normaliseDestination(destinationNode);
+        ManagedChannel replacement = ManagedChannelBuilder.forAddress(host, port)
+                .usePlaintext()
+                .build();
+        ManagedChannel previous = channels.put(destination, replacement);
+        if (previous != null) {
+            previous.shutdownNow();
+        }
+    }
+
     private static String normaliseDestination(String destinationNode) {
         if (destinationNode == null || destinationNode.isBlank()) {
             throw new IllegalArgumentException("destinationNode is required");
