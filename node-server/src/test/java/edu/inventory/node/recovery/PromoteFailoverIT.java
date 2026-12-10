@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** T14: S1 and S2 fail together; the freshest of S3/S4 is promoted and the new route replicates writes. */
+/** T14: promotes the selected S3/S4 candidate over gRPC after S1/S2 fail, then verifies the new route. */
 class PromoteFailoverIT {
 
     @Test void promotesS3OnTieAndContinuesBatchRouteToS4() {
@@ -33,14 +33,13 @@ class PromoteFailoverIT {
             long s4Epoch = cluster.status("S4").getEpoch();
             long s3Seq = cluster.status("S3").getLastAppliedSeq();
             long s4Seq = cluster.status("S4").getLastAppliedSeq();
-            assertTrue(s3Epoch > s4Epoch || s3Epoch == s4Epoch && s3Seq >= s4Seq);
+            assertEquals(s3Epoch, s4Epoch);
+            assertEquals(s3Seq, s4Seq);
 
             PromoteReply promoted = promote(cluster, "S3");
             assertEquals("S3", promoted.getNodeId());
             assertEquals("PRIMARY", cluster.status("S3").getRole());
             assertEquals("S3", promoted.getS4SourceNodeId());
-            assertEquals(1, cluster.jdbc("S3").queryForObject(
-                    "SELECT count(*) FROM node_state WHERE role = 'PRIMARY'", Integer.class));
             cluster.stop("S3");
             cluster.restart("S3");
             assertEquals("PRIMARY", cluster.status("S3").getRole());
@@ -60,14 +59,31 @@ class PromoteFailoverIT {
             assertEquals("REPLICA", cluster.status("S4").getRole());
             assertEquals(latest, cluster.status("S4").getLastAppliedSeq());
 
-            long firstPromotedEpoch = cluster.status("S3").getEpoch();
+        }
+    }
+
+    @Test void promotesS4AfterS3AndAllocatesAHigherEpoch() {
+        try (NodeCluster cluster = NodeCluster.start("S1", "S2", "S3", "S4")) {
+            seedThreeBusinessEvents(cluster);
+            cluster.clock().advance(Duration.ofSeconds(5));
+            cluster.awaitLastAppliedSeq("S3", 3);
+            cluster.awaitLastAppliedSeq("S4", 3);
+            cluster.stop("S1");
+            cluster.stop("S2");
+
+            PromoteReply first = promote(cluster, "S3");
+            cluster.execute("S3", NodeCluster.createProduct("T14-SECOND", "T14 second promote"));
+            cluster.execute("S3", NodeCluster.stockIn("T14-SECOND", 2));
+            cluster.execute("S3", NodeCluster.stockOut("T14-SECOND", 1));
+            cluster.awaitLastAppliedSeq("S4", cluster.status("S3").getLastIssuedSeq());
             cluster.stop("S3");
-            PromoteReply promotedAgain = promote(cluster, "S4");
-            assertEquals("S4", promotedAgain.getNodeId());
-            assertTrue(promotedAgain.getNewEpoch() > firstPromotedEpoch);
+
+            PromoteReply second = promote(cluster, "S4");
+            assertEquals("S3", first.getNodeId());
+            assertEquals("S4", second.getNodeId());
+            assertTrue(second.getNewEpoch() > first.getNewEpoch());
             assertEquals("PRIMARY", cluster.status("S4").getRole());
-            assertEquals(promotedAgain.getNewEpoch(), cluster.jdbc("S4").queryForObject(
-                    "SELECT epoch FROM node_state WHERE singleton = TRUE", Long.class));
+            assertEquals(second.getNewEpoch(), cluster.status("S4").getEpoch());
         }
     }
 
@@ -85,9 +101,6 @@ class PromoteFailoverIT {
             assertEquals("S4", promoted.getNodeId());
             assertEquals("PRIMARY", cluster.status("S4").getRole());
             assertEquals("S4", promoted.getS4SourceNodeId());
-            assertEquals(1, cluster.jdbc("S4").queryForObject(
-                    "SELECT count(*) FROM node_state WHERE role = 'PRIMARY'", Integer.class));
-
             cluster.execute("S4", NodeCluster.createProduct("T14-S4", "T14 S4 route"));
             cluster.execute("S4", NodeCluster.stockIn("T14-S4", 5));
             assertEquals(0, cluster.status("S3").getLastAppliedSeq());

@@ -185,7 +185,11 @@ class PromoteIT extends AbstractNodeIT {
         assertEquals("S1", promote(1).getNodeId());
     }
 
-    /** T24: simultaneous and repeated Promote requests serialize on node_state and persist one epoch start. */
+    /**
+     * T24: concurrent requests with the same expected epoch yield one successful promotion and one durable
+     * EPOCH_START. The losing request may be rejected for its now-stale expected_epoch, so this test does not
+     * isolate the node_state lock as the reason for that rejection.
+     */
     @Test void concurrentAndRepeatedPromoteRequestsCommitOnlyOneEpoch() throws Exception {
         jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, status = 'READY' WHERE singleton = TRUE");
         CountDownLatch ready = new CountDownLatch(2);
