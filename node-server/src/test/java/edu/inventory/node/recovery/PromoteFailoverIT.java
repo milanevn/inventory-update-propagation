@@ -58,7 +58,6 @@ class PromoteFailoverIT {
             cluster.restart("S4");
             assertEquals("REPLICA", cluster.status("S4").getRole());
             assertEquals(latest, cluster.status("S4").getLastAppliedSeq());
-
         }
     }
 

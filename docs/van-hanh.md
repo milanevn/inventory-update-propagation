@@ -118,7 +118,7 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.2. S1 và S2 cùng sập
 
-Làm các kiểm tra an toàn chung ở [mục 6.1](#61-s1-sập): xác nhận S1/S2 không còn primary phục vụ, S3/S4 sẵn sàng, và không có history divergence. Với S1/S2 đã dừng, `UNAVAILABLE` là trạng thái dự kiến.
+Làm các kiểm tra an toàn chung ở [mục 6.1](#61-s1-sập): xác nhận S1/S2 không còn primary phục vụ và S3/S4 sẵn sàng. Với S1/S2 đã dừng, `UNAVAILABLE` là trạng thái dự kiến.
 
 1. Đọc tuple của S3 và S4 để đối chiếu với `cli status` (S3 dùng cổng 5543, S4 cổng 5544):
 
