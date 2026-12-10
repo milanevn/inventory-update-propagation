@@ -29,6 +29,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -180,6 +183,43 @@ class PromoteIT extends AbstractNodeIT {
         PEERS.put("S3", new PeerStatus("S3", "REPLICA", 1, 0, 4, "READY"));
 
         assertEquals("S1", promote(1).getNodeId());
+    }
+
+    /** T24: simultaneous and repeated Promote requests serialize on node_state and persist one epoch start. */
+    @Test void concurrentAndRepeatedPromoteRequestsCommitOnlyOneEpoch() throws Exception {
+        jdbc.update("UPDATE node_state SET role = 'REPLICA', epoch = 1, status = 'READY' WHERE singleton = TRUE");
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<Status.Code> first = executor.submit(() -> concurrentPromote(ready, start));
+            Future<Status.Code> second = executor.submit(() -> concurrentPromote(ready, start));
+            assertTrue(ready.await(3, TimeUnit.SECONDS), "both requests should be ready before release");
+            start.countDown();
+
+            List<Status.Code> outcomes = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+            assertEquals(1, outcomes.stream().filter(code -> code == Status.Code.OK).count());
+            assertEquals(1, outcomes.stream().filter(code -> code == Status.Code.FAILED_PRECONDITION).count());
+            assertGrpcCode(Status.Code.FAILED_PRECONDITION, () -> promote(1));
+            assertEquals("PRIMARY", nodeState.read().role());
+            assertEquals(5L, nodeState.read().epoch());
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM operation_log", Integer.class));
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM epoch_history", Integer.class));
+        } finally {
+            start.countDown();
+        }
+    }
+
+    private Status.Code concurrentPromote(CountDownLatch ready, CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(3, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("concurrent Promote start timed out");
+        }
+        try {
+            promote(1);
+            return Status.Code.OK;
+        } catch (StatusRuntimeException e) {
+            return e.getStatus().getCode();
+        }
     }
 
     @Test void avoidsHigherEpochReportedByReachablePeerAndFallsBackS4SourceToSelf() throws InterruptedException {
