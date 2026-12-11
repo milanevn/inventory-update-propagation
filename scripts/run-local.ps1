@@ -23,7 +23,9 @@ param(
     [ValidateSet('S1', 'S2', 'S3', 'S4', 'All')]
     [string]$Node = 'All',
     [switch]$NoWait,
-    [int]$TimeoutSec = 90
+    [int]$TimeoutSec = 90,
+    [ValidateRange(1, 65535)]
+    [int]$GrpcPort
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -40,6 +42,9 @@ $jvmOpts = @('-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC', '-Xms64m', '-Xmx256m
 $logs = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $nodes = if ($Node -eq 'All') { 1..4 } else { @([int]$Node.Substring(1)) }
+if ($GrpcPort -and $Node -eq 'All') { throw '-GrpcPort needs -Node: every node has its own port.' }
+$peerOverrides = @('PEER_S1', 'PEER_S2', 'PEER_S3', 'PEER_S4' | Where-Object { [Environment]::GetEnvironmentVariable($_) } |
+    ForEach-Object { '{0}={1}' -f $_, [Environment]::GetEnvironmentVariable($_) })
 
 function Get-NodeProcess([string]$pidFile) {
     if (-not (Test-Path $pidFile)) { return $null }
@@ -71,6 +76,7 @@ function Get-NodeStatus([string[]]$targets) {
 $started = @()
 foreach ($n in $nodes) {
     $id = "S$n"
+    $port = if ($GrpcPort) { $GrpcPort } else { 9100 + $n }
     $pidFile = Join-Path $logs "s$n.pid"
     $log = Join-Path $logs "s$n.log"
     $old = Get-NodeProcess $pidFile
@@ -79,7 +85,7 @@ foreach ($n in $nodes) {
         Write-Host "$id already running (pid $($old.Id))"
         $started += [pscustomobject]@{
             Id = $id; Proc = $old; Log = $log; Err = Join-Path $logs "s$n.err.log"
-            Target = "localhost:$(9100 + $n)"; State = 'STARTING'; Status = $null
+            Target = "localhost:$port"; State = 'STARTING'; Status = $null
         }
         continue
     }
@@ -89,16 +95,17 @@ foreach ($n in $nodes) {
     # NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
     # node_state wins. A new S1 becomes PRIMARY only if every peer is at seq 0 (safe startup).
     $env:NODE_ROLE = if ($n -eq 1) { 'PRIMARY' } else { 'REPLICA' }
-    $env:GRPC_PORT = "$(9100 + $n)"
+    $env:GRPC_PORT = "$port"
     $env:DB_PORT = "$(5540 + $n)"
     $proc = Start-Process -FilePath $java -ArgumentList ($jvmOpts + @('-jar', "`"$jar`"")) -WorkingDirectory $root `
         -RedirectStandardOutput $log -RedirectStandardError (Join-Path $logs "s$n.err.log") `
         -WindowStyle Hidden -PassThru
     Set-Content -Path $pidFile -Value $proc.Id -Encoding ASCII
     Write-Host "Started $id role=$($env:NODE_ROLE) pid=$($proc.Id) gRPC=$($env:GRPC_PORT) postgres=$($env:DB_PORT) log=logs\s$n.log"
+    if ($peerOverrides.Count -gt 0) { Write-Host "  peers overridden: $($peerOverrides -join ' ')" }
     $started += [pscustomobject]@{
         Id = $id; Proc = $proc; Log = $log; Err = Join-Path $logs "s$n.err.log"
-        Target = "localhost:$(9100 + $n)"; State = 'STARTING'; Status = $null
+        Target = "localhost:$port"; State = 'STARTING'; Status = $null
     }
 }
 Remove-Item Env:NODE_ID, Env:NODE_ROLE, Env:GRPC_PORT, Env:DB_PORT -ErrorAction SilentlyContinue
