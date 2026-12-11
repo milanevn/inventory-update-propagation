@@ -37,3 +37,6 @@ recovery:
   invariant-check:
     # Run the startup and 30 s inventory invariant monitor. Non-invariant ITs set false.
     enabled: true
+  replay:
+    # Run automatic replica recovery replay. Non-recovery single-node ITs set false.
+    auto-startup: true

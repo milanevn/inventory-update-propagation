@@ -2,11 +2,15 @@ package edu.inventory.node.replication;
 
 import edu.inventory.contracts.v1.ApplyReply;
 import edu.inventory.contracts.v1.EventBatch;
+import edu.inventory.contracts.v1.FetchReply;
+import edu.inventory.contracts.v1.FetchRequest;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
+import edu.inventory.contracts.v1.ReplicationEvent;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.domain.EventEnvelope;
+import edu.inventory.domain.EventFetchTransport;
 import edu.inventory.domain.ReplicationTransport;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.ClusterProperties.PeerAddress;
@@ -23,6 +27,7 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,16 +35,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * gRPC implementation of {@link ReplicationTransport} (docs/thiet-ke.md, sections 4 and 5).
- * Reads peer endpoints from {@link ClusterProperties} ({@code PEER_S1..PEER_S4}), enforces the
- * 5-second {@code ApplyEvents} deadline, and reuses one {@link ManagedChannel} per peer until
- * shutdown.
+ * gRPC implementation of {@link ReplicationTransport} and {@link EventFetchTransport} (docs/thiet-ke.md,
+ * sections 4, 5 and 6). Reads peer endpoints from {@link ClusterProperties} ({@code PEER_S1..PEER_S4}),
+ * enforces the 5-second {@code ApplyEvents}/{@code FetchEvents} deadline, and reuses one {@link ManagedChannel}
+ * per peer until shutdown.
  */
 @Component
-public class GrpcReplicationTransport implements ReplicationTransport, PeerStatusProbe, DisposableBean {
+public class GrpcReplicationTransport implements ReplicationTransport, PeerStatusProbe, EventFetchTransport, DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(GrpcReplicationTransport.class);
 
     static final Duration APPLY_DEADLINE = Duration.ofSeconds(5);
+    static final Duration FETCH_DEADLINE = Duration.ofSeconds(5);
     static final Duration STATUS_DEADLINE = Duration.ofSeconds(3);
 
     private final NodeProperties nodeProperties;
@@ -85,6 +91,78 @@ public class GrpcReplicationTransport implements ReplicationTransport, PeerStatu
                             : ": " + error.getStatus().getDescription()),
                     error);
         }
+    }
+
+    @Override
+    public FetchBatch fetchEvents(String sourceNode, String requesterNodeId, long epoch, long afterSeq, int limit) {
+        String source = normaliseDestination(sourceNode);
+        String requester = normaliseDestination(requesterNodeId);
+        if (epoch < 1) {
+            throw new IllegalArgumentException("epoch must be >= 1: " + epoch);
+        }
+        if (afterSeq < 0) {
+            throw new IllegalArgumentException("afterSeq must be >= 0: " + afterSeq);
+        }
+        if (limit < ReplicationFetchService.MIN_LIMIT || limit > ReplicationFetchService.MAX_LIMIT) {
+            throw new IllegalArgumentException("limit must be in " + ReplicationFetchService.MIN_LIMIT + ".."
+                    + ReplicationFetchService.MAX_LIMIT + ": " + limit);
+        }
+        FetchRequest request = FetchRequest.newBuilder()
+                .setRequestingNodeId(requester)
+                .setEpoch(epoch)
+                .setAfterSeq(afterSeq)
+                .setLimit(limit)
+                .build();
+        try {
+            FetchReply reply = ReplicationServiceGrpc.newBlockingStub(readyChannelFor(source))
+                    .withDeadlineAfter(FETCH_DEADLINE.toMillis(), TimeUnit.MILLISECONDS)
+                    .fetchEvents(request);
+            return toFetchBatch(source, afterSeq, reply);
+        } catch (StatusRuntimeException error) {
+            if (error.getStatus().getCode() == Status.Code.UNAVAILABLE) {
+                resetConnectBackoff(source);
+            }
+            String code = error.getStatus().getCode().name();
+            throw new ReplicationTransportException(source, code,
+                    "FetchEvents from " + source + " failed with " + code
+                            + (error.getStatus().getDescription() == null
+                            ? ""
+                            : ": " + error.getStatus().getDescription()),
+                    error);
+        }
+    }
+
+    FetchBatch toFetchBatch(String source, long afterSeq, FetchReply reply) {
+        long highWatermark = reply.getHighWatermarkSeq();
+        if (highWatermark < afterSeq) {
+            throw new ReplicationTransportException(source, "INVALID_REPLY",
+                    "FetchEvents from " + source + " returned high_watermark_seq=" + highWatermark
+                            + " < after_seq=" + afterSeq, null);
+        }
+        List<EventEnvelope> events = new ArrayList<>(reply.getEventsCount());
+        long expectedSeq = afterSeq + 1;
+        for (ReplicationEvent wire : reply.getEventsList()) {
+            EventEnvelope envelope;
+            try {
+                envelope = codec.fromReplicationEvent(wire);
+            } catch (IllegalArgumentException invalid) {
+                throw new ReplicationTransportException(source, "INVALID_REPLY",
+                        "FetchEvents from " + source + " returned malformed event: " + invalid.getMessage(), invalid);
+            }
+            if (envelope.seq() != expectedSeq) {
+                throw new ReplicationTransportException(source, "INVALID_REPLY",
+                        "FetchEvents from " + source + " returned non-contiguous seq=" + envelope.seq()
+                                + " expected=" + expectedSeq, null);
+            }
+            events.add(envelope);
+            expectedSeq++;
+        }
+        if (!events.isEmpty() && events.get(events.size() - 1).seq() > highWatermark) {
+            throw new ReplicationTransportException(source, "INVALID_REPLY",
+                    "FetchEvents from " + source + " returned seq=" + events.get(events.size() - 1).seq()
+                            + " > high_watermark_seq=" + highWatermark, null);
+        }
+        return new FetchBatch(events, highWatermark);
     }
 
     @Override

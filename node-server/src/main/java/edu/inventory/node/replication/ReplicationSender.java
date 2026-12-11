@@ -8,6 +8,7 @@ import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
+import edu.inventory.node.core.RecoveryDataCleared;
 import edu.inventory.node.core.StartupGate;
 import edu.inventory.node.policy.CommittedEvent;
 import edu.inventory.node.policy.ReplicationPolicy;
@@ -16,6 +17,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -154,6 +157,12 @@ public class ReplicationSender {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** Clears cached cursor/handover state after recovery cleared {@code replication_progress}. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onRecoveryDataCleared(RecoveryDataCleared event) {
+        resetRuntimeState();
     }
 
     /**
