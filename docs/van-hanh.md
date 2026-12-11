@@ -123,7 +123,48 @@ Các bước người vận hành thực hiện khi cụm gặp sự cố. Cơ c
 
 ### 6.2. S1 và S2 cùng sập
 
-Như 6.1; ứng viên là node mới nhất trong S3, S4, tuyến lan truyền đổi theo bảng tuyến trong thiết kế.
+Làm các kiểm tra an toàn chung ở [mục 6.1](#61-s1-sập): xác nhận S1/S2 không còn primary phục vụ và S3/S4 sẵn sàng. Với S1/S2 đã dừng, `UNAVAILABLE` là trạng thái dự kiến.
+
+1. Đọc tuple của S3 và S4 để đối chiếu với `cli status` (S3 dùng cổng 5543, S4 cổng 5544):
+
+   ```powershell
+   psql -h localhost -p 5543 -U inventory -d inventory -c "SELECT role, status, epoch, last_applied_seq FROM node_state WHERE singleton = TRUE"
+   psql -h localhost -p 5544 -U inventory -d inventory -c "SELECT role, status, epoch, last_applied_seq FROM node_state WHERE singleton = TRUE"
+   ```
+
+   Chỉ xét node `READY REPLICA`; so sánh `epoch` trước rồi `last_applied_seq`. Nếu hai tuple bằng nhau, S3 được ưu tiên. Không promote nếu S3 và S4 đều không sẵn sàng hoặc không xác định được trạng thái.
+2. Xem các dòng cuối ở operation log của S3/S4 để xác nhận các seq chung cùng event id. Thay `localhost` bằng máy DB tương ứng khi PostgreSQL không chạy trên máy quản trị:
+
+   ```powershell
+   psql -h localhost -p 5543 -U inventory -d inventory -c "SELECT seq, event_id, epoch, operation_type FROM operation_log ORDER BY seq DESC LIMIT 10"
+   psql -h localhost -p 5544 -U inventory -d inventory -c "SELECT seq, event_id, epoch, operation_type FROM operation_log ORDER BY seq DESC LIMIT 10"
+   ```
+
+   Chênh `last_applied_seq` đơn thuần là lag, không tự ý sửa con trỏ. Event khác nhau tại cùng `seq`, hoặc `CONFLICT`/`QUARANTINED`, cần dừng và xử lý theo [cơ chế ApplyEvents](thiet-ke.md#áp-dụng-tại-replica); không bỏ qua kiểm tra.
+3. Chạy `cli promote`. CLI tự chọn ứng viên READY mới nhất theo tuple và gửi `expected_epoch`. Không chạy nhiều lệnh promote đồng thời; sau timeout xem `cli status` trước khi thử lại.
+4. Kiểm tra trạng thái node sau Promote bằng `.\scripts\cluster-status.ps1` và `cli status`. S1/S2 sẽ tiếp tục báo `UNAVAILABLE`; S3/S4 phải cho thấy chỉ một primary mới ở epoch cao nhất và node còn lại là replica. DB của node đã dừng có thể vẫn lưu vai trò cũ; đối chiếu epoch/role đã lưu trên cả bốn DB để bảo đảm không có hai PRIMARY cùng epoch:
+
+   ```powershell
+   psql -h localhost -p 5541 -U inventory -d inventory -c "SELECT 'S1' AS node, role, epoch FROM node_state WHERE singleton = TRUE"
+   psql -h localhost -p 5542 -U inventory -d inventory -c "SELECT 'S2' AS node, role, epoch FROM node_state WHERE singleton = TRUE"
+   psql -h localhost -p 5543 -U inventory -d inventory -c "SELECT 'S3' AS node, role, epoch FROM node_state WHERE singleton = TRUE"
+   psql -h localhost -p 5544 -U inventory -d inventory -c "SELECT 'S4' AS node, role, epoch FROM node_state WHERE singleton = TRUE"
+   ```
+
+5. Xác nhận tuyến trong `epoch_history` và con trỏ bền của worker trên S3/S4. `replication_progress` chỉ có cursor và retry state; các cột `epoch`, `last_applied_seq` không tồn tại:
+
+   ```powershell
+   psql -h localhost -p 5543 -U inventory -d inventory -c "SELECT epoch, start_seq, node_id, s4_source_node FROM epoch_history ORDER BY epoch DESC LIMIT 1; SELECT peer_id, last_acked_seq, retry_count, next_retry_at, last_error FROM replication_progress ORDER BY peer_id"
+   psql -h localhost -p 5544 -U inventory -d inventory -c "SELECT epoch, start_seq, node_id, s4_source_node FROM epoch_history ORDER BY epoch DESC LIMIT 1; SELECT peer_id, last_acked_seq, retry_count, next_retry_at, last_error FROM replication_progress ORDER BY peer_id"
+   ```
+
+   Nếu S3 được promote, tuyến mới là S3 → S4 theo batch với `batchSize` trong policy history. Nếu S4 được promote, tuyến mới là S4 → S3 delayed theo `delaySeconds` trong policy history. Ghi thử bằng `cli create` / `cli stock-in`, rồi dùng `cli inventory` xác nhận dữ liệu sau khi replica bắt kịp.
+6. Xử lý lỗi:
+
+   - **Không có ứng viên an toàn hoặc Promote thất bại:** giữ nguyên dữ liệu; kiểm tra lại trạng thái, tuple, epoch và history rồi mới thử lại.
+   - **Hai PRIMARY cùng epoch:** dừng gửi ghi, giữ nguyên DB và điều tra trạng thái/log; không sửa epoch bằng SQL.
+   - **History divergence:** node nhận vào `QUARANTINED`, nguồn dừng gửi; phục hồi theo mục 6.4, không nhảy qua hoặc xóa event.
+   - **Tuyến mới không tiến triển hoặc replica chưa bắt kịp:** kiểm tra trạng thái replica, `replication_progress.last_acked_seq`, `epoch_history` và log node. Sau khi khôi phục kết nối, worker tiếp tục từ cursor bền. S4 → S3 cần chờ đủ `delaySeconds`; S3 → S4 cần đủ số event nghiệp vụ của một batch.
 
 ### 6.3. Primary cũ quay lại
 
