@@ -20,14 +20,54 @@
        PostgreSQL), stops both nodes and sets S1's cursor for S2 back with psql, checking the new value.
        After the restart it waits until S1's cursor for S2 passes the event again (S1 resent it and got
        the answer), and only then checks the DUPLICATE answer and the quantity.
-  T13  S1 crashes while its latest update reached no replica (part before promote): promote is
-       refused while S1 answers; with S1 down writes are refused and replicas still serve reads.
-       Promote itself is not run: it cannot be undone on the dev cluster yet. Afterwards S1 is
-       started again and the replicas receive the update.
+  T12  S3 loses its database: it starts RESTORING, replays the whole log and only then is READY.
+       S3 stopped during a replay resumes from last_applied_seq + 1: a replay page (up to 500 events)
+       commits in one transaction, too fast to stop the JVM between two pages, so the state such a stop
+       leaves is made instead (S3 stopped at seq k, more writes on S1, psql sets status RESTORING).
+       Wrong stock on S3 (psql adds 777 to inventory.quantity): the invariant check quarantines S3,
+       which replays and matches S1 again.
+  T13  S1 crashes while its latest update reached no replica: promote is refused while S1 answers;
+       with S1 down writes are refused and replicas still serve reads; promote makes S2 PRIMARY in
+       epoch 2, S2 takes writes and S3, S4 follow it.
+  T15  As T13, then the old primary S1 comes back with its normal peers: it steps down at its startup
+       check, lists the update only it had as lost, replays from S2, matches S2 and refuses writes.
   T16  Four nodes and four databases on one machine: each node, then each database, is stopped on its
        own while the other nodes keep running.
   T21  S3 (or S4 with -Node S4) is down while S1 takes writes; the other nodes keep working and the
        node catches up after it returns, nothing lost and nothing applied twice.
+  T22  S1 keeps running cut off (port 9111, cannot reach S2) while S2 is promoted. Once S3 knows
+       epoch 2, a write S1 still takes is refused by S3 with STALE_EPOCH, S1 steps down at once and
+       refuses writes; reconnected, it lists the write as lost, replays and, as a READY replica,
+       refuses writes with FAILED_PRECONDITION.
+  T24  S1 crashes, S2 (cut from S3, S4) is promoted to epoch 2 and takes a write alone, then crashes;
+       S3 is promoted to epoch 3. Never two PRIMARY nodes in one epoch; S2 comes back, steps down,
+       lists its epoch-2 write as lost and matches S3; S1 comes back too.
+  T25  S1 loses its database and is started with NODE_ROLE=PRIMARY: it is not PRIMARY with seq 0
+       (REPLICA, RESTORING), refuses writes and sends nothing, S2..S4 are unchanged; after promote of
+       S2 it replays and is a READY replica that matches S2.
+  T26  As T22, but S1 takes the write right after the promote, before S3 has anything from S2. First
+       set-delay 30 (checked in PostgreSQL of S1 and S2 before S1 is cut off): S3 learns epoch 2 only
+       30 s after the promote, so S1, whose idle GetStatus probe of S3 still sees epoch 1, commits the
+       write, and its event, held 30 s as well, reaches S3 after S2's EPOCH_START: S3 refuses it with
+       STALE_EPOCH, S1 steps down, S3 ends like S2 and S1 lists the write as lost. The script checks
+       that S3 is still at epoch 1 right after the commit, then sets delay 5 again on S2 so that the
+       catch-up checks (S4 batches count business events only) run with the normal delay.
+       With -T26Branch StepDown (default 5 s delay) the script instead waits until S3 knows epoch 2
+       and S1's idle GetStatus probe of S3 (every 5 s) has seen it: S1 steps down before any write,
+       refuses the write (UNAVAILABLE), S3 gets nothing from S1, and once reconnected S1 replays from
+       S2 and matches. The CONFLICT outcome (S3 holds S1's event at start_seq when S2's EPOCH_START
+       arrives) is not covered here.
+
+  A promote cannot be undone, so T13, T15, T22, T24, T25 and T26 end by resetting the dev cluster:
+  the node logs are copied to logs\e2e\<scenario>-<time>-sN-end.log, S1..S4 are stopped, each database is
+  checked to be the one of S1..S4 (port 5541..5544 and data directory s1..s4; TEST on 5549 is never
+  touched), recreated with local-pg.ps1 reset -Node Sx, the cluster is started again and a product
+  E2E-SEED-<time> is written that reaches every node. RESET lines in the output mark start and end.
+  T12 recreates the database of S3 only. Writes to a given node use the CLI option --node.
+
+  The first lines of the output give the git commit and the SHA256 of this script. A node writes its log
+  anew when it starts, so the log is copied to logs\e2e\<scenario>-<time>-sN-before-<action>.log
+  before every fault cut, heal or start-node.
 
   After every restart scripts\fault.ps1 waits until the node's startup check is done. A write that
   still gets UNAVAILABLE or DEADLINE_EXCEEDED is sent again with the same request_id (the node answers
@@ -39,13 +79,17 @@
 .EXAMPLE
   .\scripts\e2e.ps1 T08
   .\scripts\e2e.ps1 T21 -Node S4
+  .\scripts\e2e.ps1 T15
+  .\scripts\e2e.ps1 T26 -T26Branch StepDown
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('T08', 'T09', 'T13', 'T16', 'T21')]
+    [ValidateSet('T08', 'T09', 'T12', 'T13', 'T15', 'T16', 'T21', 'T22', 'T24', 'T25', 'T26')]
     [string]$Scenario,
     [ValidateSet('S3', 'S4')]
     [string]$Node = 'S3',
+    [ValidateSet('Any', 'StepDown')]
+    [string]$T26Branch = 'Any',
     [int]$TimeoutSec = 60
 )
 $ErrorActionPreference = 'Stop'
@@ -60,6 +104,11 @@ $ids = @('S1', 'S2', 'S3', 'S4')
 $script:Checks = 0
 $script:Failures = 0
 $script:Expected = 0
+# The node that takes writes; a scenario with promote changes it.
+$script:Primary = 'S1'
+# Set right before the first promote: a promote cannot be undone, so the end of the run resets the dev
+# cluster (Reset-DevCluster) instead of undoing the faults one by one.
+$script:NeedsReset = $false
 # Faults still in place, key "<node>/<kind>" -> action that undoes it; undone at the end in any case.
 $script:Undo = [ordered]@{}
 
@@ -173,11 +222,12 @@ function Invoke-Write([string[]]$arguments, [long]$delta) {
     return [long]$Matches[1]
 }
 
-# Nodes among the given ones that have not applied all of S1's events or do not show the expected
-# quantity, from one reading of GetStatus and of the stock (S1 not answering as PRIMARY: all of them).
+# Nodes among the given ones that have not applied all of the primary's events or do not show the
+# expected quantity, from one reading of GetStatus and of the stock (primary not answering as PRIMARY:
+# all of them). The primary is $script:Primary (S1 until a scenario runs promote).
 function Get-Behind([string[]]$nodes, [string]$code) {
     $status = Get-ClusterStatus
-    $primary = $status['S1']
+    $primary = $status[$script:Primary]
     if (-not $primary.Answer -or $primary.Role -ne 'PRIMARY') { return $nodes }
     $stock = Get-Stock $code
     return @($nodes | Where-Object {
@@ -187,7 +237,7 @@ function Get-Behind([string[]]$nodes, [string]$code) {
         })
 }
 
-# Waits until every given node applied all of S1's events and shows the expected quantity. When S4 is
+# Waits until every given node applied all of the primary's events and shows the expected quantity. When S4 is
 # the only one behind, fills its open batch with stock-in of 1 (each counted in the expected quantity).
 function Wait-CaughtUp([string[]]$nodes, [string]$code) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -205,6 +255,13 @@ function Wait-CaughtUp([string[]]$nodes, [string]$code) {
     return $false
 }
 
+function Save-NodeLog([string]$id, [string]$tag) {
+    $log = Get-LogPath $id
+    if (-not (Test-Path $log)) { return }
+    $copy = $script:Evidence -replace '\.txt$', ('-s{0}-{1}.log' -f $id.Substring(1), $tag)
+    try { Copy-Item -Path $log -Destination $copy -ErrorAction Stop; Write-Out "  node log kept: $copy" } catch { Write-Out "  could not copy the log of ${id}: $_" }
+}
+
 function Invoke-Fault([string]$action, [string]$target, [hashtable]$extra) {
     $line = "  fault $action -Node $target"
     if ($extra) { foreach ($k in $extra.Keys) { $line += " -$k $($extra[$k] -join ',')" } }
@@ -218,6 +275,8 @@ function Invoke-Fault([string]$action, [string]$target, [hashtable]$extra) {
         'cut' { $script:Undo["$target/node"] = 'heal' }
         'stop-db' { $script:Undo["$target/db"] = 'start-db' }
     }
+    # These actions start the node again, which writes its log anew: keep the old one next to the evidence.
+    if ($action -in @('cut', 'heal', 'start-node')) { Save-NodeLog $target "before-$action" }
     $global:LASTEXITCODE = 0
     # 6>&1 also takes the Write-Host lines of fault.ps1 and the scripts it runs into the evidence.
     & (Join-Path $scripts 'fault.ps1') $action @parameters 6>&1 | ForEach-Object { Write-Out "    | $_" }
@@ -256,6 +315,159 @@ function Invoke-Psql([string]$id, [string]$sql) {
         if ($LASTEXITCODE -ne 0) { throw "psql on $id failed: $sql" }
     } finally { $env:PGPASSWORD = $previous }
     return $out
+}
+
+# ---- helpers of the recovery scenarios (T12, T13, T15, T22, T24, T25, T26) ----------------------------
+
+function Get-LogPath([string]$id) { return Join-Path $logs ("s{0}.log" -f $id.Substring(1)) }
+
+# First line of the node's current log (written anew at each start) matching the pattern, or $null.
+function Find-Log([string]$id, [string]$pattern) {
+    return Select-String -Path (Get-LogPath $id) -Pattern $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+
+function Get-LogCount([string]$id, [string]$pattern) {
+    return @(Select-String -Path (Get-LogPath $id) -Pattern $pattern -ErrorAction SilentlyContinue).Count
+}
+
+# Waits for a log line, prints it into the evidence and returns whether it came.
+function Wait-Log([string]$id, [string]$pattern, [int]$seconds = $TimeoutSec) {
+    $found = Wait-Until { [bool](Find-Log $id $pattern) } $seconds
+    if ($found) { Write-Out "    | $id log: $((Find-Log $id $pattern).Line.Trim())" }
+    return $found
+}
+
+# Every product of one node: code -> quantity, or $null when the node did not answer.
+function Get-Products([string]$id) {
+    $r = Invoke-Cli @('inventory', '--node', $id) -Quiet
+    if ($r.Code -ne 0) { return $null }
+    $items = @{}
+    foreach ($line in $r.Lines) {
+        if ($line -match '^\s+(\S+) quantity=(-?\d+) ') { $items[$Matches[1]] = [long]$Matches[2] }
+    }
+    return $items
+}
+
+# Empty when both nodes hold the same products with the same quantities, else what differs.
+function Compare-Products([string]$a, [string]$b) {
+    $left = Get-Products $a
+    $right = Get-Products $b
+    if ($null -eq $left -or $null -eq $right) { return "no answer from $(if ($null -eq $left) { $a } else { $b })" }
+    $diff = @()
+    foreach ($code in @($left.Keys + $right.Keys | Sort-Object -Unique)) {
+        if ($left[$code] -ne $right[$code]) { $diff += "$code $a=$($left[$code]) $b=$($right[$code])" }
+    }
+    if ($diff.Count -eq 0) { Write-Out "    | $a and $b hold the same $($left.Count) products and quantities" }
+    return ($diff -join '; ')
+}
+
+# GetStatus never shows two PRIMARY nodes in the same epoch (T24); checked at each snapshot of a promote scenario.
+function Assert-OnePrimaryPerEpoch([string]$when) {
+    $status = Get-ClusterStatus
+    $primaries = @($ids | Where-Object { $status[$_].Answer -and $status[$_].Role -eq 'PRIMARY' })
+    $epochs = @($primaries | ForEach-Object { $status[$_].Epoch })
+    $same = @($epochs | Group-Object | Where-Object Count -gt 1)
+    $list = ($primaries | ForEach-Object { "$_ epoch $($status[$_].Epoch)" }) -join ', '
+    Assert-True "no two PRIMARY nodes in the same epoch ($when): $(if ($list) { $list } else { 'none' })" ($same.Count -eq 0) ''
+}
+
+# Runs promote through the CLI and checks that the expected node won with the expected epoch.
+function Invoke-Promote([string]$expectedNode, [long]$expectedEpoch) {
+    # A promote cannot be undone: from here on the run ends with a reset of the dev cluster.
+    $script:NeedsReset = $true
+    $r = Invoke-Cli @('promote')
+    $ok = $r.Code -eq 0 -and ($r.Lines -match "^promoted: node=$expectedNode new_epoch=$expectedEpoch ").Count -gt 0
+    Assert-True "promote chooses $expectedNode (most up to date, ties go to S2, S3, S4) with epoch $expectedEpoch" $ok "exit $($r.Code)"
+    if (-not $ok) { throw "promote did not make $expectedNode PRIMARY in epoch $expectedEpoch" }
+    $script:Primary = $expectedNode
+}
+
+# Sends a write to one node with --node, not to the primary; returns the CLI result.
+function Invoke-WriteTo([string]$target, [string[]]$arguments) {
+    return Invoke-Cli ($arguments + @('--node', $target))
+}
+
+function Get-CommittedSeq($result) {
+    $line = $result.Lines | Where-Object { $_ -match '^committed: .* epoch=(\d+) seq=(\d+)' } | Select-Object -First 1
+    if (-not $line) { return $null }
+    $null = $line -match 'epoch=(\d+) seq=(\d+)'
+    return [pscustomobject]@{ Epoch = [long]$Matches[1]; Seq = [long]$Matches[2] }
+}
+
+# Port and data directory of the PostgreSQL instance of a node, checked before its database is dropped:
+# only the dev databases S1..S4 (5541..5544) may be reset, never TEST (5549) used by the integration tests.
+function Assert-DevDatabase([string]$id) {
+    if ($id -notin $ids) { throw "refusing to reset '$id': only S1..S4 of the dev cluster" }
+    $port = 5540 + [int]$id.Substring(1)
+    if ($port -eq 5549 -or $port -lt 5541 -or $port -gt 5544) { throw "refusing to reset ${id}: port $port is not one of 5541..5544" }
+    $answer = "$(Invoke-Psql $id 'SHOW port')".Trim()
+    if ($answer -ne "$port") { throw "refusing to reset ${id}: localhost:$port answers port $answer" }
+    $dir = "$(Invoke-Psql $id 'SHOW data_directory')".Trim()
+    if ((Split-Path -Leaf $dir) -ne $id.ToLowerInvariant()) { throw "refusing to reset ${id}: data directory $dir is not the one of $id" }
+    Write-Out "  checked: $id database on localhost:$port, data directory ...\$(Split-Path -Leaf $dir) (not TEST 5549)"
+}
+
+# Drops and recreates the database of one dev node (local-pg.ps1 reset -Node <id>, never All) while its
+# JVM is stopped.
+function Reset-NodeDatabase([string]$id) {
+    Assert-DevDatabase $id
+    Write-Out "  RESET database of $id (localhost:$(5540 + [int]$id.Substring(1))) $(Get-Date -Format 's')" -Color Yellow
+    $global:LASTEXITCODE = 0
+    & (Join-Path $scripts 'local-pg.ps1') 'reset' -Node $id -Force 6>&1 | ForEach-Object { Write-Out "    | $_" }
+    if ($LASTEXITCODE -ne 0) { throw "local-pg.ps1 reset -Node $id failed (exit $LASTEXITCODE)" }
+}
+
+# Waits until the node's current log says its startup check opened the gate.
+function Wait-StartupDone([string]$id) {
+    if (-not (Wait-Until { [bool](Find-Log $id 'startup check done') })) { throw "$id startup check not done after $TimeoutSec s" }
+}
+
+# Brings the dev cluster back to the state every scenario starts from: empty databases, S1 PRIMARY in
+# epoch 1, S2..S4 REPLICA, all READY, then seeds one product (E2E-SEED-<time>) that reached every node.
+function Reset-DevCluster {
+    Write-Step "RESET of the dev cluster, $(Get-Date -Format 's'): stop S1..S4, recreate the databases on localhost:5541..5544, start, seed"
+    Write-Out '  A promote cannot be undone (docs/thiet-ke.md, section 6), so the run ends by resetting the dev cluster.' -Color Yellow
+    foreach ($id in $ids) { Assert-DevDatabase $id }
+    # The node logs are written anew at each start: keep a copy next to the evidence first.
+    foreach ($id in $ids) {
+        Save-NodeLog $id 'end'
+    }
+    $global:LASTEXITCODE = 0
+    & (Join-Path $scripts 'stop-local.ps1') 6>&1 | ForEach-Object { Write-Out "    | $_" }
+    Get-ChildItem -Path $logs -Filter 's?.fault' -ErrorAction SilentlyContinue | Remove-Item -Force
+    foreach ($id in $ids) { Reset-NodeDatabase $id }
+    # Start with the default local peers and ports, whatever PEER_* this console holds.
+    $saved = @{}
+    foreach ($id in $ids) {
+        $saved[$id] = [Environment]::GetEnvironmentVariable("PEER_$id")
+        Remove-Item "Env:PEER_$id" -ErrorAction SilentlyContinue
+    }
+    try {
+        $global:LASTEXITCODE = 0
+        & (Join-Path $scripts 'run-local.ps1') -TimeoutSec $TimeoutSec 6>&1 | ForEach-Object { Write-Out "    | $_" }
+        if ($LASTEXITCODE -ne 0) { throw "run-local.ps1 failed after the reset (exit $LASTEXITCODE)" }
+    } finally {
+        foreach ($id in $ids) { if ($saved[$id]) { Set-Item "Env:PEER_$id" $saved[$id] } }
+    }
+    foreach ($id in $ids) { Wait-StartupDone $id }
+    $script:Undo.Clear()
+    $script:Primary = 'S1'
+    $status = Get-ClusterStatus
+    $fresh = $status['S1'].Role -eq 'PRIMARY' -and $status['S1'].Epoch -eq 1 -and
+        @($ids | Where-Object { $status[$_].Status -eq 'READY' }).Count -eq 4 -and
+        @('S2', 'S3', 'S4' | Where-Object { $status[$_].Role -eq 'REPLICA' }).Count -eq 3
+    if (-not $fresh) { throw 'after the reset the cluster is not S1 PRIMARY in epoch 1 with S2..S4 READY replicas' }
+    Write-Out '  seeding: one product that reaches every node'
+    $savedExpected = $script:Expected
+    $script:Expected = 0
+    try {
+        $seed = 'E2E-SEED-{0}' -f (Get-Date -Format 'MMddHHmmss')
+        $null = Invoke-Write @('create', $seed, 'E2E seed', 'pcs') 0
+        $null = Invoke-Write @('stock-in', $seed, '10') 10
+        if (-not (Wait-CaughtUp $ids $seed)) { throw "seed product $seed did not reach every node" }
+    } finally { $script:Expected = $savedExpected }
+    Show-Snapshot 'after the reset' $seed
+    Write-Out "  RESET DONE $(Get-Date -Format 's'): S1 PRIMARY epoch 1, S2..S4 READY, seed product $seed" -Color Yellow
 }
 
 function Invoke-T08 {
@@ -330,49 +542,6 @@ function Invoke-T09 {
     Show-Snapshot 'after' $code
 }
 
-function Invoke-T13 {
-    $code = New-Product
-    if (-not (Wait-CaughtUp @('S2', 'S3', 'S4') $code)) { throw 'replicas did not catch up before the fault' }
-    Show-Snapshot 'before' $code
-
-    Write-Step 'Promote while S1 still answers GetStatus'
-    $r = Invoke-Cli @('promote')
-    Assert-True 'promote is refused while the primary is serving' ($r.Code -ne 0 -and ($r.Lines -match 'promote refused').Count -gt 0) "exit $($r.Code)"
-    $status = Get-ClusterStatus
-    Assert-True 'nothing changed: S1 still PRIMARY in epoch 1' ($status['S1'].Role -eq 'PRIMARY' -and $status['S1'].Epoch -eq 1) ''
-
-    Write-Step 'Latest update reaches no replica: cut S1 from S2 and S3, write, then crash S1'
-    Invoke-Fault 'cut' 'S1' @{ Peers = @('S2', 'S3') }
-    $last = Invoke-Write @('stock-out', $code, '3') -3
-    # S1 has tried to send seq $last to S2 and S3 (S3 after its delay) and failed: from then on, the
-    # replicas not having it is the result of the cut, not of a check made too early.
-    $log = Join-Path $logs 's1.log'
-    $tried = Wait-Until { @('S2', 'S3' | Where-Object { Select-String -Path $log -Pattern "send failed destination=$_ epoch=\d+ seq=\d+\.\.$last " -Quiet }).Count -eq 2 }
-    Assert-True "S1 tried to send seq $last to S2 and S3 and failed" $tried "no 'send failed destination=S2/S3 ... seq=..$last' in logs\s1.log"
-    $status = Get-ClusterStatus
-    $behind = @('S2', 'S3', 'S4' | Where-Object { $status[$_].Applied -lt $last }).Count -eq 3
-    Assert-True "seq $last is only on S1" $behind ''
-    Invoke-Fault 'stop-node' 'S1'
-    Show-Snapshot 'S1 down' $code
-
-    Write-Step 'Before promote: writes refused, replicas still serve reads'
-    $r = Invoke-Cli @('stock-in', $code, '1')
-    Assert-True 'a write is refused while there is no primary' ($r.Code -ne 0) "exit $($r.Code)"
-    foreach ($id in 'S2', 'S3', 'S4') {
-        $r = Invoke-Cli @('inventory', $code, '--node', $id)
-        Assert-True "$id serves reads" ($r.Code -eq 0 -and ($r.Lines -match "node=$id ").Count -gt 0) "exit $($r.Code)"
-    }
-    $status = Get-ClusterStatus
-    $candidates = @('S2', 'S3', 'S4' | Where-Object { $status[$_].Answer -and $status[$_].Status -eq 'READY' -and $status[$_].Role -eq 'REPLICA' })
-    $best = $candidates | Sort-Object { -$status[$_].Applied }, { $_ } | Select-Object -First 1
-    Write-Out "  promote would choose $best (highest applied seq; ties go to S2, S3, S4). Not run here: it cannot be undone on the dev cluster yet."
-
-    Write-Step 'Start S1 again (no promote): the update reaches the replicas'
-    Invoke-Fault 'heal' 'S1'
-    Assert-True "replicas catch up to seq $last after S1 returns" (Wait-CaughtUp @('S2', 'S3', 'S4') $code) "expected quantity $script:Expected"
-    Show-Snapshot 'after' $code
-}
-
 function Invoke-T16 {
     $code = New-Product
     if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the test' }
@@ -433,6 +602,389 @@ function Invoke-T21 {
     Show-Snapshot 'after' $code
 }
 
+function Get-NodeApplied([string]$id) { return [long]"$(Invoke-Psql $id 'SELECT last_applied_seq FROM node_state')" }
+
+function Invoke-T12 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+
+    Write-Step 'Part 1, lost database: stop S3, recreate its empty database, keep writing on S1'
+    Invoke-Fault 'stop-node' 'S3'
+    Reset-NodeDatabase 'S3'
+    Assert-True 'the database of S3 is empty (last_applied_seq 0 or no node_state yet)' (-not "$(Invoke-Psql 'S3' "SELECT to_regclass('node_state')")".Trim()) ''
+    foreach ($q in 2, 3) { $null = Invoke-Write @('stock-in', $code, "$q") $q }
+    Invoke-Fault 'start-node' 'S3'
+    Assert-True 'S3 starts as RESTORING: tables cleared, replay begins' (Wait-Log 'S3' 'replica started with last_applied_seq=0; cleared tables and marked RESTORING') ''
+    Assert-True 'S3 replays the whole log from seq 1' (Wait-Log 'S3' 'replay applied source=S1 seq=1\.\.') ''
+    Assert-True 'S3 becomes READY only after the replay' (Wait-Log 'S3' 'recovery completed RESTORING -> READY') ''
+    Assert-True 'S3 caught up with S1: same seq and quantity' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S1' 'S3'
+    Assert-True 'every product on S3 matches S1' (-not $diff) $diff
+    Show-Snapshot 'after the replay' $code
+
+    Write-Step 'Part 2, S3 stopped during a replay: it resumes from last_applied_seq + 1'
+    Write-Out '  How: a replay page of up to 500 events commits in one transaction, too fast to stop the JVM between two'
+    Write-Out '  pages on purpose. The state a stop between two pages leaves (RESTORING, last_applied_seq = k, rows of'
+    Write-Out '  1..k) is made instead: S3 is stopped at seq k, S1 takes more writes, then psql sets S3 to RESTORING.'
+    Invoke-Fault 'stop-node' 'S3'
+    $k = Get-NodeApplied 'S3'
+    foreach ($q in 4, 5) { $null = Invoke-Write @('stock-in', $code, "$q") $q }
+    $null = Invoke-Psql 'S3' "UPDATE node_state SET status = 'RESTORING'"
+    $state = "$(Invoke-Psql 'S3' 'SELECT status, last_applied_seq FROM node_state')".Trim()
+    Write-Out "  S3 node_state now: $state (S1 issued $((Get-ClusterStatus)['S1'].Issued))"
+    if ($state -ne "RESTORING|$k") { throw "S3 node_state is '$state', expected RESTORING|$k" }
+    Invoke-Fault 'start-node' 'S3'
+    $first = $k + 1
+    Assert-True "S3 resumes the replay at seq $first, not from 1" (Wait-Log 'S3' "replay applied source=S1 seq=$first\.\.") ''
+    Assert-True 'S3 does not replay from seq 1 again' (-not (Find-Log 'S3' 'replay applied source=S1 seq=1\.\.')) ''
+    Assert-True 'S3 becomes READY after the replay' (Wait-Log 'S3' 'recovery completed RESTORING -> READY') ''
+    Assert-True 'S3 caught up, nothing applied twice' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S1' 'S3'
+    Assert-True 'every product on S3 matches S1' (-not $diff) $diff
+    Show-Snapshot 'after the resumed replay' $code
+
+    Write-Step 'Part 3, wrong stock on S3: the invariant check quarantines S3, which replays and matches again'
+    $replays = Get-LogCount 'S3' 'recovery completed RESTORING -> READY'
+    Write-Out "  How: psql on S3 adds 777 to inventory.quantity of $code (the stock_in/stock_out rows are unchanged)."
+    $null = Invoke-Psql 'S3' "UPDATE inventory SET quantity = quantity + 777 WHERE product_code = '$code'"
+    Write-Out "  S3 quantity now: $("$(Invoke-Psql 'S3' "SELECT quantity FROM inventory WHERE product_code = '$code'")".Trim()), expected $script:Expected"
+    Assert-True 'the invariant check finds the wrong stock and quarantines S3 (checks every 30 s)' (Wait-Log 'S3' 'invariant check failed; quarantined' 45) ''
+    Assert-True 'S3 goes from QUARANTINED to RESTORING' (Wait-Log 'S3' 'quarantined replica transitioned QUARANTINED -> RESTORING') ''
+    Assert-True 'S3 is READY again after a new replay' (Wait-Until { (Get-LogCount 'S3' 'recovery completed RESTORING -> READY') -gt $replays -and (Get-ClusterStatus)['S3'].Status -eq 'READY' }) ''
+    Assert-True 'S3 shows the right quantity again' (Wait-CaughtUp $ids $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S1' 'S3'
+    Assert-True 'every product on S3 matches S1' (-not $diff) $diff
+    Show-Snapshot 'after' $code
+}
+
+# Common start of T13 and T15: S1 takes an update that reaches no replica, crashes, and S2 is promoted.
+# Returns the seq of the update that only S1 has. With -Verify the checks of T13 before promote are made.
+function Initialize-PromotedS2([string]$code, [switch]$Verify) {
+    if ($Verify) {
+        Write-Step 'Promote while S1 still answers GetStatus'
+        $r = Invoke-Cli @('promote')
+        Assert-True 'promote is refused while the primary is serving' ($r.Code -ne 0 -and ($r.Lines -match 'promote refused').Count -gt 0) "exit $($r.Code)"
+        $status = Get-ClusterStatus
+        Assert-True 'nothing changed: S1 still PRIMARY in epoch 1' ($status['S1'].Role -eq 'PRIMARY' -and $status['S1'].Epoch -eq 1) ''
+    }
+
+    Write-Step 'Latest update reaches no replica: cut S1 from S2 and S3, write, then crash S1'
+    Invoke-Fault 'cut' 'S1' @{ Peers = @('S2', 'S3') }
+    $last = Invoke-Write @('stock-out', $code, '3') -3
+    # S1 has tried to send seq $last to S2 and S3 (S3 after its delay) and failed: from then on, the
+    # replicas not having it is the result of the cut, not of a check made too early. S4 gets whole
+    # batches only (batchSize 3), so the update waits in its open batch.
+    $tried = Wait-Until { @('S2', 'S3' | Where-Object { Find-Log 'S1' "send failed destination=$_ epoch=\d+ seq=\d+\.\.$last " }).Count -eq 2 }
+    Assert-True "S1 tried to send seq $last to S2 and S3 and failed" $tried "no 'send failed destination=S2/S3 ... seq=..$last' in logs\s1.log"
+    $status = Get-ClusterStatus
+    $behind = @('S2', 'S3', 'S4' | Where-Object { $status[$_].Applied -lt $last }).Count -eq 3
+    Assert-True "seq $last is only on S1" $behind ''
+    Invoke-Fault 'stop-node' 'S1'
+    Show-Snapshot 'S1 down' $code
+
+    if ($Verify) {
+        Write-Step 'Before promote: writes refused, replicas still serve reads'
+        $r = Invoke-Cli @('stock-in', $code, '1')
+        Assert-True 'a write is refused while there is no primary' ($r.Code -ne 0) "exit $($r.Code)"
+        foreach ($id in 'S2', 'S3', 'S4') {
+            $r = Invoke-Cli @('inventory', $code, '--node', $id)
+            Assert-True "$id serves reads" ($r.Code -eq 0 -and ($r.Lines -match "node=$id ").Count -gt 0) "exit $($r.Code)"
+        }
+    }
+
+    Write-Step ('Promote: S2, S3 and S4 stopped at seq {0} (seq {1} waits in the open batch for S4)' -f ($last - 1), $last)
+    Invoke-Promote 'S2' 2
+    # seq $last existed only on S1: it is lost, the expected quantity no longer counts it.
+    $script:Expected += 3
+    $status = Get-ClusterStatus
+    Assert-True 'S2 is PRIMARY READY in epoch 2' ($status['S2'].Role -eq 'PRIMARY' -and $status['S2'].Epoch -eq 2 -and $status['S2'].Status -eq 'READY') ''
+    Assert-OnePrimaryPerEpoch 'after the promote'
+    return $last
+}
+
+function Invoke-T13 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp @('S2', 'S3', 'S4') $code)) { throw 'replicas did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+    $null = Initialize-PromotedS2 $code -Verify
+
+    Write-Step 'After promote: S2 takes writes, S3 and S4 follow S2'
+    $r = Invoke-Cli @('stock-in', $code, '4')
+    $c = Get-CommittedSeq $r
+    Assert-True 'a write is committed by S2 in epoch 2' ($r.Code -eq 0 -and $c -and $c.Epoch -eq 2 -and ($r.Lines -match '^committed: node=localhost:9102 ').Count -gt 0) "exit $($r.Code)"
+    if ($r.Code -eq 0) { $script:Expected += 4 }
+    Assert-True 'S3 and S4 catch up with S2' (Wait-CaughtUp @('S3', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S3'
+    Assert-True 'every product on S3 matches S2' (-not $diff) $diff
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+function Invoke-T15 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+    $last = Initialize-PromotedS2 $code
+    $null = Invoke-Write @('stock-in', $code, '4') 4
+    if (-not (Wait-CaughtUp @('S3', 'S4') $code)) { throw 'S3, S4 did not catch up with S2' }
+    Show-Snapshot 'S2 primary, S1 down' $code
+
+    Write-Step 'The old primary S1 comes back with its normal peers and port'
+    Invoke-Fault 'heal' 'S1'
+    Assert-True 'S1 sees epoch 2 at its startup check and steps down' ([bool](Wait-Log 'S1' 'startup check done: STEP_DOWN')) ''
+    $s1 = (Get-ClusterStatus)['S1']
+    Assert-True "S1 answers as REPLICA, not PRIMARY (role=$($s1.Role) status=$($s1.Status))" ($s1.Answer -and $s1.Role -eq 'REPLICA') ''
+    Assert-True 'S1 lists the update it kept alone before discarding it' (Wait-Log 'S1' 'LOST UPDATES report \(old_epoch=1 new_epoch=2 .*\): 1 event\(s\) discarded') ''
+    Assert-True "the list names seq $last (stock-out 3)" (Wait-Log 'S1' "LOST UPDATE epoch=1 seq=$last type=STOCK_OUT ") ''
+    Assert-True 'S1 replays from S2 and becomes READY' (Wait-Log 'S1' 'recovery completed RESTORING -> READY epoch=2') ''
+    Assert-True 'S1 caught up with S2: same seq and quantity' (Wait-CaughtUp @('S1', 'S3', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S1'
+    Assert-True 'every product on S1 matches S2' (-not $diff) $diff
+
+    Write-Step 'A write sent to S1 itself is refused'
+    $r = Invoke-WriteTo 'S1' @('stock-in', $code, '1')
+    Assert-True 'S1 refuses the write with FAILED_PRECONDITION' ($r.Code -ne 0 -and ($r.Lines -match 'FAILED_PRECONDITION').Count -gt 0) "exit $($r.Code)"
+    Assert-True 'the refused write changed nothing' (Wait-CaughtUp $ids $code) "expected quantity $script:Expected"
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+# Common start of T22 and T26: S1 keeps running as PRIMARY of epoch 1 but on port 9111 with S2 cut, so the
+# CLI and S2 cannot reach it while it can still send to S3 and S4; then S2 is promoted.
+function Initialize-IsolatedS1([string]$code) {
+    Write-Step 'Isolate S1: it moves to port 9111 (CLI and peers do not know it) and cannot reach S2; S3, S4 still answer it'
+    Invoke-Fault 'cut' 'S1' @{ Peers = @('S2'); GrpcPort = 9111 }
+    $status = Get-ClusterStatus
+    Assert-True 'S1 no longer answers on localhost:9101' (-not $status['S1'].Answer) ''
+    $r = Invoke-Cli @('status', 'localhost:9111')
+    Assert-True 'S1 is still PRIMARY of epoch 1 on localhost:9111' (($r.Lines -match 'node=S1 role=PRIMARY epoch=1 ').Count -gt 0) ''
+    Write-Step 'Promote: S2, S3, S4 are at the same seq'
+    Invoke-Promote 'S2' 2
+    Assert-OnePrimaryPerEpoch 'after the promote (S1 on 9111 is not seen by GetStatus of the CLI)'
+}
+
+function Invoke-T22 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+    Initialize-IsolatedS1 $code
+    Assert-True 'S3 receives EPOCH_START of epoch 2 from S2 (after its 5 s delay)' (Wait-Until { (Get-ClusterStatus)['S3'].Epoch -eq 2 }) ''
+
+    Write-Step 'The old primary S1 still takes a write; its event in epoch 1 reaches S3, which knows epoch 2'
+    $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '6')
+    $c = Get-CommittedSeq $r
+    Assert-True 'S1, cut off, still commits a write in epoch 1 (it will be lost)' ($r.Code -eq 0 -and $c -and $c.Epoch -eq 1) "exit $($r.Code)"
+    if (-not $c) { throw 'S1 did not commit the write' }
+    Assert-True "S3 refuses S1's event seq $($c.Seq) of epoch 1 with STALE_EPOCH" (Wait-Log 'S3' "STALE_EPOCH source=S1 sender_epoch=1 epoch=2 seq=$($c.Seq)\.\.") ''
+    Assert-True 'S1 learns of epoch 2 from that answer and steps down at once' (Wait-Log 'S1' 'stepping down PRIMARY -> REPLICA \(QUARANTINED\): observed_epoch=2 > local_epoch=1 peer=S3') ''
+    $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '1')
+    Assert-True 'a write sent to S1 is refused (UNAVAILABLE while it is QUARANTINED)' ($r.Code -ne 0 -and ($r.Lines -match 'UNAVAILABLE').Count -gt 0) "exit $($r.Code)"
+    $s3 = (Get-Stock $code)['S3']
+    Assert-True "S3 did not take S1's write (quantity $($s3.Quantity), expected $script:Expected)" ($s3 -and $s3.Quantity -eq $script:Expected) ''
+    Show-Snapshot 'S1 stepped down, still cut off' $code
+
+    Write-Step 'S1 is reconnected: it lists its lost write, replays from S2 and matches'
+    Invoke-Fault 'heal' 'S1'
+    Assert-True "S1 lists seq $($c.Seq) (stock-in 6) as lost" (Wait-Log 'S1' "LOST UPDATE epoch=1 seq=$($c.Seq) type=STOCK_IN ") ''
+    Assert-True 'S1 replays from S2 and becomes READY' (Wait-Log 'S1' 'recovery completed RESTORING -> READY epoch=2') ''
+    Assert-True 'every node caught up with S2' (Wait-CaughtUp @('S1', 'S3', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S1'
+    Assert-True 'every product on S1 matches S2' (-not $diff) $diff
+    $r = Invoke-WriteTo 'S1' @('stock-in', $code, '1')
+    Assert-True 'a write sent to the old primary S1, now a READY replica, is refused with FAILED_PRECONDITION' ($r.Code -ne 0 -and ($r.Lines -match 'FAILED_PRECONDITION').Count -gt 0) "exit $($r.Code)"
+    Assert-True 'the refused writes changed nothing' (Wait-CaughtUp $ids $code) "expected quantity $script:Expected"
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+# T26 forced into the third outcome: S1 learns epoch 2 from its idle GetStatus probe of S3 (every 5 s,
+# docs/thiet-ke.md section 4) before it takes any write, so it steps down and the write is refused.
+function Invoke-T26StepDown([string]$code) {
+    Write-Step 'Forced branch StepDown: wait until S3 knows epoch 2, then for the idle GetStatus probe of S1'
+    Assert-True 'S3 receives EPOCH_START of epoch 2 from S2 (after its 5 s delay)' (Wait-Until { (Get-ClusterStatus)['S3'].Epoch -eq 2 }) ''
+    Assert-True 'S1 learns epoch 2 from GetStatus of S3 and steps down before any write' (Wait-Log 'S1' 'stepping down PRIMARY -> REPLICA \(QUARANTINED\): observed_epoch=2 > local_epoch=1 peer=S3 via=GetStatus' 30) ''
+    Write-Out '  outcome at S1: STEP_DOWN before the write (forced)'
+    $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '6')
+    Assert-True 'a write sent to S1 is refused (UNAVAILABLE while it is QUARANTINED), nothing committed' ($r.Code -ne 0 -and -not (Get-CommittedSeq $r) -and ($r.Lines -match 'UNAVAILABLE').Count -gt 0) "exit $($r.Code)"
+    Assert-True 'S3 got no event from S1 (no STALE_EPOCH, no CONFLICT)' (-not (Find-Log 'S3' 'STALE_EPOCH source=S1 |CONFLICT source=')) ''
+    Assert-True 'S3 ends with the same data as S2' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S3'
+    Assert-True 'every product on S3 matches S2' (-not $diff) $diff
+    Show-Snapshot 'S1 stepped down, still cut off' $code
+
+    Write-Step 'S1 is reconnected: nothing was lost, it replays from S2 and matches'
+    Invoke-Fault 'heal' 'S1'
+    Assert-True 'S1 reports no lost update' (Wait-Log 'S1' 'LOST UPDATES report \(old_epoch=1 new_epoch=2 .*\): 0 lost updates') ''
+    Assert-True 'S1 replays from S2 and becomes READY' (Wait-Log 'S1' 'recovery completed RESTORING -> READY epoch=2') ''
+    Assert-True 'every node caught up with S2' (Wait-CaughtUp @('S1', 'S3', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S1'
+    Assert-True 'every product on S1 matches S2' (-not $diff) $diff
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+function Invoke-T26 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+    if ($T26Branch -eq 'StepDown') {
+        Initialize-IsolatedS1 $code
+        Invoke-T26StepDown $code
+        return
+    }
+
+    # With the default 5 s, S3 learns epoch 2 about 5 s after the promote; a write of S1 that comes later
+    # may find S1 already stepped down by its idle GetStatus probe of S3 (the StepDown branch). With 30 s
+    # on the S3 route of every node, S3 learns epoch 2 only at promote + 30 s, and S1's event, committed
+    # after the promote and held as long, arrives after S2's EPOCH_START: STALE_EPOCH every time.
+    Write-Step 'Make the order certain: delaySeconds of the S3 route = 30 s on S1 and S2 before S1 is cut off'
+    $script:NeedsReset = $true
+    $r = Invoke-Cli @('set-delay', '30')
+    Assert-True 'set-delay 30 is accepted by the primary S1' ($r.Code -eq 0 -and ($r.Lines -match '^accepted: ').Count -gt 0) "exit $($r.Code)"
+    $policySql = "SELECT (SELECT delay_seconds FROM replication_policy WHERE singleton) || ' ' || COALESCE((SELECT max(seq) FROM operation_log WHERE operation_type = 'POLICY_CHANGE'), 0)"
+    $s1Policy = "$(Invoke-Psql 'S1' $policySql)".Trim()
+    Write-Out "    | S1 delay_seconds and POLICY_CHANGE seq: $s1Policy"
+    Assert-True 'S1 stored delay_seconds = 30 with its POLICY_CHANGE event' ($s1Policy -match '^30 [1-9]\d*$') $s1Policy
+    $script:s2Policy = ''
+    $same = Wait-Until { $script:s2Policy = "$(Invoke-Psql 'S2' $policySql)".Trim(); $script:s2Policy -eq $s1Policy }
+    Write-Out "    | S2 delay_seconds and POLICY_CHANGE seq: $script:s2Policy"
+    Assert-True 'S2 applied the same POLICY_CHANGE (delay_seconds = 30) before S1 is cut off' $same "S1: $s1Policy, S2: $script:s2Policy"
+    if (-not $same) { throw 'S2 did not apply delay_seconds = 30' }
+    Initialize-IsolatedS1 $code
+
+    Write-Step 'After the promote, the isolated S1 takes a write and sends it to S3 30 s later, after S2''s EPOCH_START'
+    $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '6')
+    $c = Get-CommittedSeq $r
+    if (-not $c) {
+        $probe = Find-Log 'S1' 'stepping down PRIMARY -> REPLICA .* via=GetStatus'
+        if ($probe) {
+            Write-Out '  outcome at S1: STEP_DOWN before the write: its idle GetStatus probe saw epoch 2 on S3 first' -Color Yellow
+            Write-Out "    | S1 log: $($probe.Line.Trim())"
+        }
+    }
+    Assert-True 'S1, cut off, still commits a write in epoch 1' ($r.Code -eq 0 -and $c -and $c.Epoch -eq 1) "exit $($r.Code)"
+    if (-not $c) { throw 'S1 did not commit the write' }
+    $s3 = (Get-ClusterStatus)['S3']
+    Assert-True "S3 still at epoch 1 after S1's commit: the order is set up (epoch=$($s3.Epoch))" ($s3.Answer -and $s3.Epoch -eq 1) 'the write came more than 30 s after the promote; the run does not show T26'
+    $stale = "STALE_EPOCH source=S1 sender_epoch=1 epoch=2 seq=$($c.Seq)\.\."
+    $conflict = 'CONFLICT source='
+    $seen = Wait-Until { [bool](Find-Log 'S3' $stale) -or [bool](Find-Log 'S3' $conflict) } 90
+    $branch = if (Find-Log 'S3' $stale) { 'STALE_EPOCH: S3 refused the event at once' } elseif ($seen) { 'CONFLICT: S3 applied it first (not expected with the 30 s order)' } else { 'none' }
+    Write-Out "  outcome at S3: $branch"
+    Assert-True "S3 refuses S1's event seq $($c.Seq) of epoch 1 with STALE_EPOCH" ([bool](Find-Log 'S3' $stale)) $branch
+    if (Find-Log 'S3' $stale) { Write-Out "    | S3 log: $((Find-Log 'S3' $stale).Line.Trim())" }
+    Assert-True 'S1 learns of epoch 2 from that answer and steps down' (Wait-Log 'S1' 'stepping down PRIMARY -> REPLICA \(QUARANTINED\): observed_epoch=2 > local_epoch=1 peer=S3 via=ApplyEvents') ''
+    # The 30 s delay only orders S1's event after EPOCH_START on S3. The rest of the run uses 5 s again: an S4
+    # batch counts business events only, and with 30 s every stock-in that fills it keeps S3 behind for 30 s,
+    # so the catch-up below would not end within -TimeoutSec.
+    $r = Invoke-Cli @('set-delay', '5')
+    Assert-True 'set-delay 5 is accepted by the new primary S2 (normal delay for the rest of the run)' ($r.Code -eq 0 -and ($r.Lines -match '^accepted: ').Count -gt 0) "exit $($r.Code)"
+    Assert-True 'S3 ends with the same data as S2' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S3'
+    Assert-True 'every product on S3 matches S2' (-not $diff) $diff
+    Show-Snapshot 'S1 still cut off' $code
+
+    Write-Step 'S1 is reconnected: the write is listed as lost'
+    Invoke-Fault 'heal' 'S1'
+    Assert-True "S1 lists seq $($c.Seq) (stock-in 6) as lost" (Wait-Log 'S1' "LOST UPDATE epoch=1 seq=$($c.Seq) type=STOCK_IN ") ''
+    Assert-True 'every node caught up with S2' (Wait-CaughtUp @('S1', 'S3', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S2' 'S1'
+    Assert-True 'every product on S1 matches S2' (-not $diff) $diff
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+function Invoke-T24 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+
+    Write-Step 'S1 crashes; S2 is cut from S3 and S4 so nothing of its coming epoch reaches them'
+    Invoke-Fault 'stop-node' 'S1'
+    Invoke-Fault 'cut' 'S2' @{ Peers = @('S3', 'S4') }
+    $before = Get-ClusterStatus
+    Write-Step 'First promote: S2 becomes PRIMARY of epoch 2 and takes a write alone'
+    Invoke-Promote 'S2' 2
+    Assert-OnePrimaryPerEpoch 'after the first promote'
+    $r = Invoke-Cli @('stock-in', $code, '9')
+    $c = Get-CommittedSeq $r
+    Assert-True 'S2 commits a write in epoch 2 (it will be lost)' ($r.Code -eq 0 -and $c -and $c.Epoch -eq 2) "exit $($r.Code)"
+    if (-not $c) { throw 'S2 did not commit the write' }
+    $null = Wait-Until { [bool](Find-Log 'S2' "send failed destination=S3 epoch=2 seq=\d+\.\.$($c.Seq) ") } 15
+    $status = Get-ClusterStatus
+    $untouched = @('S3', 'S4' | Where-Object { $status[$_].Epoch -eq 1 -and $status[$_].Applied -eq $before[$_].Applied }).Count -eq 2
+    Assert-True 'S3 and S4 received no event of epoch 2' $untouched "S3 epoch=$($status['S3'].Epoch) applied=$($status['S3'].Applied), S4 epoch=$($status['S4'].Epoch) applied=$($status['S4'].Applied)"
+
+    Write-Step 'S2 crashes too; second promote: S3 becomes PRIMARY of epoch 3'
+    Invoke-Fault 'stop-node' 'S2'
+    Invoke-Promote 'S3' 3
+    Assert-OnePrimaryPerEpoch 'after the second promote'
+    $null = Invoke-Write @('stock-in', $code, '2') 2
+    Assert-True 'S4 follows S3' (Wait-CaughtUp @('S4') $code) "expected quantity $script:Expected"
+    Show-Snapshot 'S1, S2 down' $code
+
+    Write-Step 'S2 comes back: peers report epoch 3 > 2, so it steps down and lists what it took alone'
+    Invoke-Fault 'heal' 'S2'
+    Assert-True 'S2 steps down at its startup check' (Wait-Log 'S2' 'startup check done: STEP_DOWN') ''
+    $s2 = (Get-ClusterStatus)['S2']
+    Assert-True "S2 answers as REPLICA, takes no write (role=$($s2.Role))" ($s2.Answer -and $s2.Role -eq 'REPLICA') ''
+    Assert-True 'S2 lists the events of epoch 2 as lost' (Wait-Log 'S2' 'LOST UPDATES report \(old_epoch=2 new_epoch=3 .*\): \d+ event\(s\) discarded') ''
+    Assert-True "the list names its write seq $($c.Seq) (stock-in 9)" (Wait-Log 'S2' "LOST UPDATE epoch=2 seq=$($c.Seq) type=STOCK_IN ") ''
+    Assert-True 'S2 replays from S3 and matches' (Wait-CaughtUp @('S2', 'S4') $code) "expected quantity $script:Expected"
+    $diff = Compare-Products 'S3' 'S2'
+    Assert-True 'every product on S2 matches S3' (-not $diff) $diff
+
+    Write-Step 'S1 comes back too'
+    Invoke-Fault 'start-node' 'S1'
+    Assert-True 'S1 steps down at its startup check' (Wait-Log 'S1' 'startup check done: STEP_DOWN') ''
+    Assert-True 'S1 replays from S3 and matches' (Wait-CaughtUp $ids $code) "expected quantity $script:Expected"
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
+function Invoke-T25 {
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+    Show-Snapshot 'before' $code
+    $before = Get-ClusterStatus
+
+    Write-Step 'S1 loses its database and is started again with NODE_ROLE=PRIMARY (run-local.ps1)'
+    Invoke-Fault 'stop-node' 'S1'
+    Reset-NodeDatabase 'S1'
+    $script:NeedsReset = $true
+    # run-local.ps1 would wait for READY, which S1 only reaches after a promote: start it without waiting.
+    $global:LASTEXITCODE = 0
+    & (Join-Path $scripts 'run-local.ps1') -Node S1 -NoWait 6>&1 | ForEach-Object { Write-Out "    | $_" }
+    if ($LASTEXITCODE -ne 0) { throw "run-local.ps1 -Node S1 failed (exit $LASTEXITCODE)" }
+    $script:Undo.Remove('S1/node')
+    Wait-StartupDone 'S1'
+    Write-Out "    | S1 log: $((Find-Log 'S1' 'startup check done').Line.Trim())"
+    $s1 = (Get-ClusterStatus)['S1']
+    Assert-True "S1 is not PRIMARY with seq 0: role=$($s1.Role) status=$($s1.Status) applied=$($s1.Applied)" ($s1.Answer -and $s1.Role -eq 'REPLICA' -and $s1.Status -eq 'RESTORING') ''
+    $r = Invoke-WriteTo 'S1' @('stock-in', $code, '1')
+    Assert-True 'a write sent to S1 is refused' ($r.Code -ne 0) "exit $($r.Code)"
+    $r = Invoke-Cli @('stock-in', $code, '1')
+    Assert-True 'no node takes writes (no primary)' ($r.Code -ne 0) "exit $($r.Code)"
+    $status = Get-ClusterStatus
+    $same = @('S2', 'S3', 'S4' | Where-Object { $status[$_].Status -eq 'READY' -and $status[$_].Epoch -eq 1 -and $status[$_].Applied -eq $before[$_].Applied }).Count -eq 3
+    Assert-True 'S2..S4 unchanged: READY, epoch 1, same applied seq (no new seq 1, no CONFLICT)' $same ''
+    Assert-True 'S1 sent no event' (-not (Find-Log 'S1' 'acked destination=|send failed destination=')) ''
+    Show-Snapshot 'S1 restoring, no primary' $code
+
+    Write-Step 'Promote the most up-to-date replica; S1 replays from it'
+    Invoke-Promote 'S2' 2
+    Assert-True 'S1 replays from S2 and becomes READY' (Wait-Log 'S1' 'recovery completed RESTORING -> READY') ''
+    $null = Invoke-Write @('stock-in', $code, '3') 3
+    Assert-True 'every node caught up with S2' (Wait-CaughtUp @('S1', 'S3', 'S4') $code) "expected quantity $script:Expected"
+    $s1 = (Get-ClusterStatus)['S1']
+    Assert-True "S1 is a READY REPLICA (role=$($s1.Role) status=$($s1.Status))" ($s1.Role -eq 'REPLICA' -and $s1.Status -eq 'READY') ''
+    $diff = Compare-Products 'S2' 'S1'
+    Assert-True 'every product on S1 matches S2' (-not $diff) $diff
+    Assert-OnePrimaryPerEpoch 'at the end'
+    Show-Snapshot 'after' $code
+}
+
 $evidenceDir = Join-Path $logs 'e2e'
 New-Item -ItemType Directory -Force $evidenceDir | Out-Null
 $script:Evidence = Join-Path $evidenceDir ('{0}-{1}.txt' -f $Scenario, (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -440,6 +992,7 @@ $aborted = $null
 try {
     Write-Step "$Scenario on the local cluster, $(Get-Date -Format 's')"
     Write-Out "  git $(git -C $root rev-parse --short HEAD 2>$null)"
+    Write-Out "  e2e.ps1 sha256 $((Get-FileHash -Algorithm SHA256 -Path $PSCommandPath).Hash)"
     $status = Get-ClusterStatus
     $notReady = @($ids | Where-Object { -not $status[$_].Answer -or $status[$_].Status -ne 'READY' })
     if ($notReady.Count -gt 0) { throw "not READY: $($notReady -join ', '). Start the cluster: .\scripts\run-local.ps1" }
@@ -451,11 +1004,20 @@ try {
     $aborted = "$_"
     Write-Out "  ABORTED: $aborted" -Color Red
 } finally {
-    $pending = @($script:Undo.Keys)
-    [array]::Reverse($pending)
-    foreach ($key in $pending) {
-        $target = $key.Split('/')[0]
-        try { Invoke-Fault $script:Undo[$key] $target $null } catch { Write-Out "  could not undo $key ($_); run .\scripts\fault.ps1 $($script:Undo[$key]) -Node $target" -Color Red }
+    if ($script:NeedsReset) {
+        # After a promote (or a lost database of S1) undoing the faults would not bring back S1 as PRIMARY.
+        try { Reset-DevCluster } catch {
+            if (-not $aborted) { $aborted = "reset failed: $_" }
+            Write-Out "  RESET FAILED: $_" -Color Red
+            Write-Out '  Stop the nodes (.\scripts\stop-local.ps1), reset S1..S4 one by one (.\scripts\local-pg.ps1 reset -Node S1 -Force, ... S4), then .\scripts\run-local.ps1' -Color Red
+        }
+    } else {
+        $pending = @($script:Undo.Keys)
+        [array]::Reverse($pending)
+        foreach ($key in $pending) {
+            $target = $key.Split('/')[0]
+            try { Invoke-Fault $script:Undo[$key] $target $null } catch { Write-Out "  could not undo $key ($_); run .\scripts\fault.ps1 $($script:Undo[$key]) -Node $target" -Color Red }
+        }
     }
 }
 $ok = -not $aborted -and $script:Failures -eq 0
