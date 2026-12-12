@@ -57,9 +57,9 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
 | `PEER_S1` … `PEER_S4` | Địa chỉ `host:port` của các node | `localhost:9101` … `localhost:9104` |
-| `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế, quyết định 7). Chưa được kiểm tra: xác thực chưa được triển khai | — |
+| `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế mục 5, quyết định 7). Node kiểm `authorization: Bearer <token>` trên `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`, thiếu hoặc sai thì trả `UNAUTHENTICATED`; `InventoryService` và `GetStatus` không cần token. Node gửi token khi gọi peer, CLI gửi khi gọi node. Mọi node và CLI phải dùng cùng giá trị; để trống thì node không khởi động | `local_only_change_me` (chỉ dùng cục bộ; `run-local.ps1`, `run-node.ps1` đặt giá trị này nếu biến chưa có) |
 
-CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node.
+CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node, và `CLUSTER_TOKEN` cho `promote`, `set-delay`, `set-batch`.
 
 `local-pg.ps1` dùng thêm `PG_BIN`, `INVENTORY_PG_DATA` (thư mục dữ liệu) và `DB_PASSWORD`.
 
@@ -93,9 +93,10 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
    New-NetFirewallRule -DisplayName "inventory-node S2 gRPC" -Direction Inbound -Protocol TCP -LocalPort 9102 -Action Allow -Profile Private
    ```
 
-3. **Khởi động** theo thứ tự S4, S3, S2, S1, với địa chỉ peer qua biến môi trường:
+3. **Khởi động** theo thứ tự S4, S3, S2, S1, với địa chỉ peer và token dùng chung qua biến môi trường. Cả 4 máy và máy chạy CLI đặt cùng một `CLUSTER_TOKEN`; khác token thì RPC nội bộ (gửi sự kiện, replay, `promote`, `set-delay`, `set-batch`) bị từ chối `UNAUTHENTICATED`:
 
    ```powershell
+   $env:CLUSTER_TOKEN = '<token-chung-cua-nhom>'
    $env:PEER_S1 = '<ip-s1>:9101'
    $env:PEER_S2 = '<ip-s2>:9102'
    $env:PEER_S3 = '<ip-s3>:9103'
@@ -247,6 +248,7 @@ Lỗi `INVALID_ARGUMENT` biểu thị giá trị ngoài khoảng (delay 0..3600,
 | Node dừng ngay, log có `Connection to localhost:554x refused` | PostgreSQL của node chưa chạy: `local-pg.ps1 status`, rồi `start`. |
 | `FlywayValidateException`, `checksum mismatch` hoặc `Detected applied migration not resolved locally` | Database cục bộ chứa migration từ nhánh khác: làm theo dòng "Xóa dữ liệu và bắt đầu lại" ở mục 2. |
 | Node dừng, log có `OutOfMemoryError: Java heap space` | Script giới hạn heap ở `-Xmx256m`. Tăng giá trị trong `run-local.ps1`, `run-node.ps1` và cập nhật quyết định 8. |
+| Replica không bắt kịp, log node gửi có `UNAUTHENTICATED`, log node nhận có `UNAUTHENTICATED method=... reason=wrong token`; hoặc `promote`, `set-delay`, `set-batch` của CLI trả `UNAUTHENTICATED` | Các node (hoặc CLI) dùng `CLUSTER_TOKEN` khác nhau: đặt cùng một giá trị ở mọi console chạy node và CLI, rồi chạy lại node ([mục 3](#3-cấu-hình)). |
 | `Cannot bind gRPC port 910x` | Cổng đã bị chiếm; `doctor.ps1` chỉ ra tiến trình đang giữ cổng. |
 | Lệnh ghi nhận `UNAVAILABLE` kèm `startup check not finished`, log node có `startup check waiting for peers` | Node đang chờ peer trả lời `GetStatus` (thiết kế mục 6 "Khởi động an toàn"). Chạy các node còn lại (`run-local.ps1`); node có cơ sở dữ liệu mới hoặc node lưu `PRIMARY` chạy một mình (`run-local.ps1 -Node S1`) sẽ chờ mãi, đây là hành vi đúng. Trong lúc chờ, `GetStatus` vẫn trả `status=READY` (và `role=PRIMARY` nếu đã lưu), nên `cluster-status.ps1` và `run-local.ps1` vẫn báo `READY`; xem log node để biết bước kiểm tra đã xong chưa (`startup check done`). |
 | Sau khi xóa dữ liệu một node, node lên `REPLICA` + `RESTORING` thay vì `PRIMARY` | Peer còn dữ liệu nên node không tự làm primary với `seq` 0. Muốn cụm mới tinh thì xóa dữ liệu cả 4 node (dòng "Xóa dữ liệu và bắt đầu lại" ở mục 2). |

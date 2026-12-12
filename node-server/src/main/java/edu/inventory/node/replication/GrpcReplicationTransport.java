@@ -12,6 +12,7 @@ import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventFetchTransport;
 import edu.inventory.domain.ReplicationTransport;
+import edu.inventory.node.config.ClusterAuthProperties;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.ClusterProperties.PeerAddress;
 import edu.inventory.node.config.NodeProperties;
@@ -19,8 +20,10 @@ import edu.inventory.node.core.EventCodec;
 import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.stub.MetadataUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -51,13 +54,17 @@ public class GrpcReplicationTransport implements ReplicationTransport, PeerStatu
     private final NodeProperties nodeProperties;
     private final ClusterProperties clusterProperties;
     private final EventCodec codec;
+    private final Metadata authorization = new Metadata();
     private final ConcurrentHashMap<String, ManagedChannel> channels = new ConcurrentHashMap<>();
 
     public GrpcReplicationTransport(NodeProperties nodeProperties, ClusterProperties clusterProperties,
-                                    EventCodec codec) {
+                                    EventCodec codec, ClusterAuthProperties auth) {
         this.nodeProperties = nodeProperties;
         this.clusterProperties = clusterProperties;
         this.codec = codec;
+        // Every call to a peer carries the shared token (docs/thiet-ke.md, section 5).
+        authorization.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
+                "Bearer " + auth.token());
     }
 
     @Override
@@ -223,6 +230,7 @@ public class GrpcReplicationTransport implements ReplicationTransport, PeerStatu
                     nodeProperties.id(), id, address.host(), address.port());
             return ManagedChannelBuilder.forAddress(address.host(), address.port())
                     .usePlaintext()
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(authorization))
                     .build();
         });
     }

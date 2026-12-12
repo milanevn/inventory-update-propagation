@@ -21,8 +21,10 @@ import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.stub.MetadataUtils;
 
 import java.io.PrintStream;
 import java.time.Duration;
@@ -286,8 +288,9 @@ public final class InventoryCli {
 
     private int promote() throws InterruptedException {
         List<TargetStatus> before = NodeStatusCli.fetchAll(List.copyOf(nodes.values()));
+        Optional<NodeStatusReply> primaryBefore = NodeStatusCli.selectPrimary(before);
         for (TargetStatus status : before) {
-            out.println(NodeStatusCli.formatLine(status, Optional.empty()));
+            out.println(NodeStatusCli.formatLine(status, primaryBefore));
         }
         TargetStatus candidate;
         switch (ClusterView.planPromote(before)) {
@@ -340,11 +343,32 @@ public final class InventoryCli {
         return status.getCode() + (status.getDescription() == null ? "" : " " + status.getDescription());
     }
 
+    /** Default of {@code CLUSTER_TOKEN}, the same as the node's: for the local cluster only. */
+    static final String LOCAL_CLUSTER_TOKEN = "local_only_change_me";
+
+    /** Token sent as {@code authorization: Bearer <token>}: {@code CLUSTER_TOKEN}, else the local default. */
+    static String clusterToken(Map<String, String> environment) {
+        String token = environment.get("CLUSTER_TOKEN");
+        return token == null || token.isBlank() ? LOCAL_CLUSTER_TOKEN : token;
+    }
+
+    /**
+     * Header added to every call; promote, set-delay and set-batch need it (docs/thiet-ke.md, section 5).
+     */
+    static Metadata authorization(String token) {
+        Metadata headers = new Metadata();
+        headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token);
+        return headers;
+    }
+
+    private static final Metadata AUTHORIZATION = authorization(clusterToken(System.getenv()));
+
     /** One channel per call: the CLI makes a handful of calls per run. Plaintext: trusted LAN only. */
     private static <T> T call(String target, Function<ManagedChannel, T> rpc) {
         ManagedChannel channel;
         try {
-            channel = ManagedChannelBuilder.forTarget(target).usePlaintext().build();
+            channel = ManagedChannelBuilder.forTarget(target).usePlaintext()
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(AUTHORIZATION)).build();
         } catch (IllegalArgumentException e) {
             throw Status.INVALID_ARGUMENT.withDescription("bad address " + target + ": " + e.getMessage())
                     .asRuntimeException();

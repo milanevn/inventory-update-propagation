@@ -42,6 +42,9 @@ if (-not $Role) { $Role = if ($n -eq 1) { 'PRIMARY' } else { 'REPLICA' } }
 if (-not $GrpcPort) { $GrpcPort = 9100 + $n }
 if (-not $DbPort) { $DbPort = 5540 + $n }
 
+# Shared token of the internal RPCs (docs/thiet-ke.md, section 5). The default is for the local cluster only:
+# set the same CLUSTER_TOKEN in the console of every node of a real deployment.
+if (-not $env:CLUSTER_TOKEN) { $env:CLUSTER_TOKEN = 'local_only_change_me' }
 $env:NODE_ID = $Id
 # NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
 # node_state wins. A new PRIMARY keeps that role only if every peer is at seq 0 (safe startup).

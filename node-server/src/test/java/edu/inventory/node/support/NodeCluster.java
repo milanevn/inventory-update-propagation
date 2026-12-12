@@ -11,7 +11,6 @@ import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.contracts.v1.OperationType;
 import edu.inventory.node.InventoryNodeApplication;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.StatusRuntimeException;
 import org.flywaydb.core.Flyway;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -323,7 +322,7 @@ public final class NodeCluster implements AutoCloseable {
     private ManagedChannel channel(String nodeId) {
         String id = known(nodeId);
         return channels.computeIfAbsent(id, ignored ->
-                ManagedChannelBuilder.forAddress("localhost", ports.get(id)).usePlaintext().build());
+                TestChannels.local(ports.get(id)));
     }
 
     private String known(String nodeId) {

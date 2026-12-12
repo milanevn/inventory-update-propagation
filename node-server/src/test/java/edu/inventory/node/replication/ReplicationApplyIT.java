@@ -1,5 +1,6 @@
 package edu.inventory.node.replication;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.ApplyCode;
 import edu.inventory.contracts.v1.ApplyReply;
 import edu.inventory.contracts.v1.EventBatch;
@@ -27,7 +28,6 @@ import edu.inventory.node.core.PolicyParameter;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterAll;
@@ -87,7 +87,7 @@ class ReplicationApplyIT extends AbstractNodeIT {
     }
 
     @BeforeAll void openChannel() {
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
         stub = ReplicationServiceGrpc.newBlockingStub(channel);
         inventoryStub = InventoryServiceGrpc.newBlockingStub(channel);
     }

@@ -158,6 +158,10 @@ class InventoryCliTest {
         assertEquals(4, s1.policyUpdates.get(1).getNewValue());
         assertTrue(s2.policyUpdates.isEmpty());
         assertTrue(out().contains("accepted: BATCH_SIZE=4 configuration_version=2"), out());
+        // T20: UpdatePolicy needs the cluster token (docs/thiet-ke.md, section 5).
+        assertEquals(2, s1.authorizations.stream()
+                .filter(("UpdatePolicy -> Bearer " + InventoryCli.clusterToken(System.getenv()))::equals).count(),
+                s1.authorizations.toString());
     }
 
     @Test void inventoryQueriesOneNodeOrEveryNode() throws Exception {
@@ -179,13 +183,15 @@ class InventoryCliTest {
 
     @Test void promoteIsRefusedWhilePrimaryAnswers() throws Exception {
         FakeNode s1 = start("S1", "PRIMARY", 1, 10, "READY");
-        FakeNode s2 = start("S2", "REPLICA", 1, 10, "READY");
+        FakeNode s2 = start("S2", "REPLICA", 1, 7, "READY");
 
         int code = run(Map.of("S1", s1.target(), "S2", s2.target()), "promote");
 
         assertEquals(InventoryCli.FAILED, code);
         assertTrue(s2.promotes.isEmpty());
         assertTrue(err().contains("promote refused: a serving primary answers GetStatus"), err());
+        // The status printed before the plan measures the lag against the primary that answers.
+        assertTrue(out().contains("node=S2 role=REPLICA epoch=1 issued=0 applied=7 lag=3"), out());
     }
 
     @Test void promoteSendsTheCandidateEpochAndReports() throws Exception {
@@ -204,6 +210,16 @@ class InventoryCliTest {
         assertTrue(out().contains("promoted: node=S2 new_epoch=2 start_seq=105 s4_source=S2"), out());
         assertTrue(out().contains("node=S2 role=PRIMARY epoch=2 issued=105 applied=105 lag=0"), out());
         assertTrue(out().contains("node=S4 role=REPLICA epoch=1 issued=0 applied=102 lag=3"), out());
+        // T20: promote needs the cluster token (docs/thiet-ke.md, section 5).
+        assertTrue(s2.authorizations.contains("Promote -> Bearer " + InventoryCli.clusterToken(System.getenv())),
+                s2.authorizations.toString());
+    }
+
+    /** T20: CLUSTER_TOKEN, or the local default when it is unset or blank. */
+    @Test void clusterTokenComesFromTheEnvironment() {
+        assertEquals("s3cret", InventoryCli.clusterToken(Map.of("CLUSTER_TOKEN", "s3cret")));
+        assertEquals(InventoryCli.LOCAL_CLUSTER_TOKEN, InventoryCli.clusterToken(Map.of()));
+        assertEquals(InventoryCli.LOCAL_CLUSTER_TOKEN, InventoryCli.clusterToken(Map.of("CLUSTER_TOKEN", " ")));
     }
 
     @Test void statusWarnsAboutTwoPrimariesInSameEpoch() throws Exception {

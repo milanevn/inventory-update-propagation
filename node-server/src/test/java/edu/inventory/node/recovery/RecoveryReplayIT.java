@@ -1,11 +1,11 @@
 package edu.inventory.node.recovery;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.node.support.NodeCluster;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
@@ -72,8 +72,7 @@ class RecoveryReplayIT {
                     () -> cluster.inventory("S3", "P-01"));
             assertEquals(Status.Code.UNAVAILABLE, readErr.getStatus().getCode());
 
-            ManagedChannel s3Channel = ManagedChannelBuilder.forAddress("localhost", cluster.grpcPort("S3"))
-                    .usePlaintext().build();
+            ManagedChannel s3Channel = TestChannels.local(cluster.grpcPort("S3"));
             try {
                 StatusRuntimeException promoteErr = assertThrows(StatusRuntimeException.class, () ->
                         NodeServiceGrpc.newBlockingStub(s3Channel)

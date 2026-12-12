@@ -1,5 +1,6 @@
 package edu.inventory.node.recovery;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryQuery;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
@@ -22,7 +23,6 @@ import edu.inventory.node.recovery.InvariantCheckService.CheckResult;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -87,7 +87,7 @@ class InvariantCheckIT extends AbstractNodeIT {
         ((MutableClock) clock).setInstant(START);
         clearTables();
         monitor.start();
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
     }
 
     @AfterEach void tearDown() throws InterruptedException {

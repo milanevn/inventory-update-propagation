@@ -1,5 +1,6 @@
 package edu.inventory.node.core;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.EventBatch;
 import edu.inventory.contracts.v1.FetchRequest;
@@ -13,7 +14,6 @@ import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.EventPayload.ProductCreated;
 import edu.inventory.node.support.AbstractNodeIT;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -58,7 +58,7 @@ class StartupGateIT extends AbstractNodeIT {
 
     @BeforeEach void connect() {
         resetNode("PRIMARY");
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
     }
 
     @AfterEach void disconnect() throws InterruptedException {

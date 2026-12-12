@@ -1,5 +1,6 @@
 package edu.inventory.node.recovery;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandReply;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
@@ -9,7 +10,6 @@ import edu.inventory.node.replication.ReplicationWorker;
 import edu.inventory.node.replication.RetryBackoff;
 import edu.inventory.node.support.NodeCluster;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
@@ -225,8 +225,7 @@ class OldPrimaryRecoveryIT {
 
     private static PromoteReply promoteNode(NodeCluster cluster, String nodeId, long expectedEpoch)
             throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", cluster.grpcPort(nodeId))
-                .usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(cluster.grpcPort(nodeId));
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(5, TimeUnit.SECONDS)
