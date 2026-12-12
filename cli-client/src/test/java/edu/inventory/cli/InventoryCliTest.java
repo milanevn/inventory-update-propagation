@@ -51,7 +51,8 @@ class InventoryCliTest {
         assertEquals(InventoryCli.USAGE, run(nodes, "sell", "P-01"));
         assertEquals(InventoryCli.USAGE, run(nodes, "stock-in", "P-01"));
         assertEquals(InventoryCli.USAGE, run(nodes, "stock-in", "P-01", "ten"));
-        assertEquals(InventoryCli.USAGE, run(nodes, "stock-in", "P-01", "3", "--node", "S1"));
+        assertEquals(InventoryCli.USAGE, run(nodes, "set-delay", "3", "--node", "S1"));
+        assertEquals(InventoryCli.USAGE, run(nodes, "promote", "--node", "S1"));
         assertEquals(InventoryCli.USAGE, run(nodes, "promote", "--request-id", "x"));
         assertEquals(InventoryCli.USAGE, run(nodes, "create", "P-01", "Pen", "--force"));
         assertTrue(s1.commands.isEmpty());
@@ -141,6 +142,26 @@ class InventoryCliTest {
         assertEquals(InventoryCli.FAILED, code);
         assertTrue(s2.commands.isEmpty());
         assertTrue(err().contains("run: promote"), err());
+    }
+
+    /** T22: --node sends the write to that node whatever its role; the replica's refusal is shown, not retried. */
+    @Test void nodeOptionSendsTheWriteToThatNodeWithoutLookingForThePrimary() throws Exception {
+        FakeNode s1 = start("S1", "REPLICA", 1, 7, "READY");
+        FakeNode s2 = start("S2", "PRIMARY", 2, 8, "READY");
+        s1.writeFailures.add(Status.FAILED_PRECONDITION.withDescription("Node S1 is not the primary"));
+        Map<String, String> nodes = Map.of("S1", s1.target(), "S2", s2.target());
+
+        assertEquals(InventoryCli.FAILED, run(nodes, "stock-in", "P-01", "2", "--node", "s1"));
+        assertEquals(1, s1.commands.size());
+        assertEquals(OperationType.STOCK_IN, s1.commands.get(0).getOperation());
+        assertTrue(s2.commands.isEmpty());
+        assertTrue(sleeps.isEmpty());
+        assertTrue(err().contains("FAILED_PRECONDITION Node S1 is not the primary"), err());
+
+        assertEquals(InventoryCli.OK, run(Map.of("S1", DOWN), "create", "P-02", "Ink", "bottle", "--node", s2.target()),
+                err());
+        assertEquals(OperationType.CREATE_PRODUCT, s2.commands.get(0).getOperation());
+        assertTrue(out().contains("committed: node=" + s2.target() + " epoch=2"), out());
     }
 
     @Test void policyChangesGoToThePrimary() throws Exception {
