@@ -35,10 +35,12 @@
        own while the other nodes keep running.
   T21  S3 (or S4 with -Node S4) is down while S1 takes writes; the other nodes keep working and the
        node catches up after it returns, nothing lost and nothing applied twice.
-  T22  S1 keeps running cut off (port 9111, cannot reach S2) while S2 is promoted. Once S3 knows
-       epoch 2, a write S1 still takes is refused by S3 with STALE_EPOCH, S1 steps down at once and
-       refuses writes; reconnected, it lists the write as lost, replays and, as a READY replica,
-       refuses writes with FAILED_PRECONDITION.
+  T22  S1 keeps running cut off (port 9111, cannot reach S2) while S2 is promoted. A write S1 still
+       takes right after the promote is held 5 s and reaches S3 after S2's EPOCH_START: S3 refuses it
+       with STALE_EPOCH, S1 steps down at once and refuses writes; reconnected, it lists the write as
+       lost, replays and, as a READY replica, refuses writes with FAILED_PRECONDITION. If S1's idle
+       GetStatus probe of S3 makes it step down before the write comes, the cluster is reset and the
+       scenario tried again (at most 3 attempts).
   T24  S1 crashes, S2 (cut from S3, S4) is promoted to epoch 2 and takes a write alone, then crashes;
        S3 is promoted to epoch 3. Never two PRIMARY nodes in one epoch; S2 comes back, steps down,
        lists its epoch-2 write as lost and matches S3; S1 comes back too.
@@ -752,7 +754,7 @@ function Invoke-T15 {
 
 # Common start of T22 and T26: S1 keeps running as PRIMARY of epoch 1 but on port 9111 with S2 cut, so the
 # CLI and S2 cannot reach it while it can still send to S3 and S4; then S2 is promoted.
-function Initialize-IsolatedS1([string]$code) {
+function Initialize-IsolatedS1([string]$code, [switch]$DeferPrimaryCheck) {
     Write-Step 'Isolate S1: it moves to port 9111 (CLI and peers do not know it) and cannot reach S2; S3, S4 still answer it'
     Invoke-Fault 'cut' 'S1' @{ Peers = @('S2'); GrpcPort = 9111 }
     $status = Get-ClusterStatus
@@ -761,19 +763,46 @@ function Initialize-IsolatedS1([string]$code) {
     Assert-True 'S1 is still PRIMARY of epoch 1 on localhost:9111' (($r.Lines -match 'node=S1 role=PRIMARY epoch=1 ').Count -gt 0) ''
     Write-Step 'Promote: S2, S3, S4 are at the same seq'
     Invoke-Promote 'S2' 2
-    Assert-OnePrimaryPerEpoch 'after the promote (S1 on 9111 is not seen by GetStatus of the CLI)'
+    # T22 writes to S1 first: each CLI call costs 1-2 s of the window before S3 knows epoch 2.
+    if (-not $DeferPrimaryCheck) { Assert-OnePrimaryPerEpoch 'after the promote (S1 on 9111 is not seen by GetStatus of the CLI)' }
 }
 
 function Invoke-T22 {
-    $code = New-Product
-    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
-    Show-Snapshot 'before' $code
-    Initialize-IsolatedS1 $code
-    Assert-True 'S3 receives EPOCH_START of epoch 2 from S2 (after its 5 s delay)' (Wait-Until { (Get-ClusterStatus)['S3'].Epoch -eq 2 }) ''
+    # S1 learns epoch 2 from its idle GetStatus probe of S3 (every 5 s, docs/thiet-ke.md section 4) about 1 s
+    # after S3 does, faster than the script can see S3 at epoch 2 and send a write. So the write goes to S1
+    # right after the promote, while S3 is still in epoch 1: S1 holds the event for its 5 s delay to S3 and,
+    # with an event pending, does not probe S3 as idle; S2's EPOCH_START (same 5 s delay, sent at the
+    # promote) reaches S3 first, so S1's event finds S3 in epoch 2. If S1 still stepped down before the write
+    # came (the StepDown outcome of T26), the attempt is not a failure of the node: the cluster is reset and
+    # the attempt starts again.
+    $maxAttempts = 3
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $checksBefore = $script:Checks
+        $failuresBefore = $script:Failures
+        $script:Expected = 0
+        if ($attempt -gt 1) { Write-Step "T22 attempt $attempt of ${maxAttempts}" }
+        $code = New-Product
+        if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the fault' }
+        Show-Snapshot 'before' $code
+        Initialize-IsolatedS1 $code -DeferPrimaryCheck
 
-    Write-Step 'The old primary S1 still takes a write; its event in epoch 1 reaches S3, which knows epoch 2'
-    $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '6')
-    $c = Get-CommittedSeq $r
+        Write-Step 'Right after the promote the old primary S1 still takes a write; its event, held 5 s, reaches S3 after epoch 2 does'
+        $r = Invoke-WriteTo 'localhost:9111' @('stock-in', $code, '6')
+        $c = Get-CommittedSeq $r
+        if ($c) {
+            Assert-OnePrimaryPerEpoch 'after the promote (S1 on 9111 is not seen by GetStatus of the CLI)'
+            Assert-True 'S3 receives EPOCH_START of epoch 2 from S2 (after its 5 s delay)' (Wait-Until { (Get-ClusterStatus)['S3'].Epoch -eq 2 }) ''
+        }
+        $probeWon = -not $c -and $script:Failures -eq $failuresBefore -and
+            [bool](Find-Log 'S1' 'stepping down PRIMARY -> REPLICA \(QUARANTINED\): observed_epoch=2 > local_epoch=1 peer=S3 via=GetStatus')
+        if (-not $probeWon) { break }
+        Write-Out "  attempt ${attempt}: S1 stepped down from its idle GetStatus probe of S3 before the write came (race lost, not a node failure)" -Color Yellow
+        if ($attempt -eq $maxAttempts) { break }
+        Write-Out "  the $($script:Checks - $checksBefore) checks of this attempt are not counted; reset and try again" -Color Yellow
+        $script:Checks = $checksBefore
+        foreach ($id in $ids) { Save-NodeLog $id "attempt$attempt" }
+        Reset-DevCluster
+    }
     Assert-True 'S1, cut off, still commits a write in epoch 1 (it will be lost)' ($r.Code -eq 0 -and $c -and $c.Epoch -eq 1) "exit $($r.Code)"
     if (-not $c) { throw 'S1 did not commit the write' }
     Assert-True "S3 refuses S1's event seq $($c.Seq) of epoch 1 with STALE_EPOCH" (Wait-Log 'S3' "STALE_EPOCH source=S1 sender_epoch=1 epoch=2 seq=$($c.Seq)\.\.") ''
