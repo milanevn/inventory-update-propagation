@@ -4,6 +4,7 @@ import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeStateRepository;
 import io.grpc.BindableService;
 import io.grpc.Server;
+import io.grpc.ServerInterceptor;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import org.slf4j.Logger;
@@ -21,19 +22,24 @@ import java.util.concurrent.TimeUnit;
  * Starts one gRPC server per node and registers EVERY Spring bean that implements
  * {@link BindableService} (i.e. every class extending a generated {@code *ImplBase} and annotated
  * with {@code @Service}/{@code @Component}). Adding a new RPC service never requires editing this class.
+ * Every {@link ServerInterceptor} bean wraps all services; the only one is the token check of the internal
+ * RPCs ({@link ClusterTokenInterceptor}, docs/thiet-ke.md, section 5).
  */
 @Component
 public class GrpcServerLifecycle implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(GrpcServerLifecycle.class);
 
     private final List<BindableService> services;
+    private final List<ServerInterceptor> interceptors;
     private final NodeProperties properties;
     private final NodeStateRepository nodeState;
     private volatile boolean running;
     private Server server;
 
-    public GrpcServerLifecycle(List<BindableService> services, NodeProperties properties, NodeStateRepository nodeState) {
+    public GrpcServerLifecycle(List<BindableService> services, List<ServerInterceptor> interceptors,
+                               NodeProperties properties, NodeStateRepository nodeState) {
         this.services = List.copyOf(services);
+        this.interceptors = List.copyOf(interceptors);
         this.properties = properties;
         this.nodeState = nodeState;
     }
@@ -51,6 +57,7 @@ public class GrpcServerLifecycle implements SmartLifecycle {
             }
             builder.addService(definition);
         }
+        interceptors.forEach(builder::intercept);
         try {
             server = builder.build().start();
         } catch (IOException e) {

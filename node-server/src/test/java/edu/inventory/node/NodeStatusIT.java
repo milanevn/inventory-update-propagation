@@ -1,11 +1,11 @@
 package edu.inventory.node;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.node.support.AbstractNodeIT;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -110,7 +110,7 @@ class NodeStatusIT extends AbstractNodeIT {
     }
 
     private NodeStatusReply getStatus() throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(3, TimeUnit.SECONDS)

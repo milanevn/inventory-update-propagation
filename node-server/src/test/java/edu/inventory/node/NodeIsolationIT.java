@@ -1,12 +1,12 @@
 package edu.inventory.node;
 
+import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
@@ -66,7 +66,7 @@ class NodeIsolationIT extends AbstractNodeIT {
     @Test void nodeServesGrpcOnThePortOfItsOwnContext() throws InterruptedException {
         assertFalse(DEV_CLUSTER_GRPC_PORTS.contains(grpcPort()), "test node must not use a dev cluster port");
 
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             NodeStatusReply reply = NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(3, TimeUnit.SECONDS)

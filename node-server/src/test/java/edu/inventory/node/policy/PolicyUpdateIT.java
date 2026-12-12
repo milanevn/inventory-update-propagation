@@ -1,5 +1,6 @@
 package edu.inventory.node.policy;
 
+import edu.inventory.node.support.TestChannels;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -32,7 +33,6 @@ import edu.inventory.node.replication.RetryBackoff;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -353,7 +353,7 @@ class PolicyUpdateIT extends AbstractNodeIT {
 
     @Test
     void grpcUpdatePolicyMapsValidationAndNodeStateErrors() {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             var client = NodeServiceGrpc.newBlockingStub(channel);
             PolicyUpdateRequest malformedId = request(PolicyType.DELAY_SECONDS, 3600).toBuilder()
@@ -406,7 +406,7 @@ class PolicyUpdateIT extends AbstractNodeIT {
         UUID requestId = UUID.randomUUID();
         PolicyUpdateRequest request = request(PolicyType.DELAY_SECONDS, 12).toBuilder()
                 .setAdminRequestId(requestId.toString()).build();
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         Logger logger = (Logger) LoggerFactory.getLogger(InventoryGrpcService.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();

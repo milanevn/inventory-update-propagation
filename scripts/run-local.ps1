@@ -90,6 +90,9 @@ foreach ($n in $nodes) {
         continue
     }
     Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+    # Shared token of the internal RPCs (docs/thiet-ke.md, section 5). The default is for the local cluster only:
+    # set the same CLUSTER_TOKEN in the console of every node of a real deployment.
+    if (-not $env:CLUSTER_TOKEN) { $env:CLUSTER_TOKEN = 'local_only_change_me' }
     # Child processes inherit these; values are per node, set right before each start.
     $env:NODE_ID = $id
     # NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
