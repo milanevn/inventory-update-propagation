@@ -10,7 +10,7 @@
   The script prints role, (epoch, seq) and the product's stock on S1..S4 before and after, one PASS
   or FAIL line per check, and the whole output, including that of scripts\fault.ps1, is saved to
   logs\e2e\<scenario>-<time>.txt.
-  Exit code: 0 when every check passed, 1 otherwise.
+  Exit code: 0 when every check passed, 1 otherwise, 2 when -ConfirmReset is missing (see below).
 
   T08  Network loss between S1 and S2: S1 cannot reach S2 while it keeps taking writes; S2 catches
        up after the link is back.
@@ -66,6 +66,8 @@
   touched), recreated with local-pg.ps1 reset -Node Sx, the cluster is started again and a product
   E2E-SEED-<time> is written that reaches every node. RESET lines in the output mark start and end.
   T12 recreates the database of S3 only. Writes to a given node use the CLI option --node.
+  These scenarios (T12, T13, T15, T22, T24, T25, T26) refuse to start, exit code 2, unless -ConfirmReset
+  is given.
 
   The first lines of the output give the git commit and the SHA256 of this script. A node writes its log
   anew when it starts, so the log is copied to logs\e2e\<scenario>-<time>-sN-before-<action>.log
@@ -81,8 +83,8 @@
 .EXAMPLE
   .\scripts\e2e.ps1 T08
   .\scripts\e2e.ps1 T21 -Node S4
-  .\scripts\e2e.ps1 T15
-  .\scripts\e2e.ps1 T26 -T26Branch StepDown
+  .\scripts\e2e.ps1 T15 -ConfirmReset
+  .\scripts\e2e.ps1 T26 -T26Branch StepDown -ConfirmReset
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
@@ -92,9 +94,18 @@ param(
     [string]$Node = 'S3',
     [ValidateSet('Any', 'StepDown')]
     [string]$T26Branch = 'Any',
-    [int]$TimeoutSec = 60
+    [int]$TimeoutSec = 60,
+    [switch]$ConfirmReset
 )
 $ErrorActionPreference = 'Stop'
+# These scenarios delete data of the dev cluster (all of S1..S4, or S3 for T12); refuse before any action
+# unless the caller says so.
+$resetScenarios = @('T12', 'T13', 'T15', 'T22', 'T24', 'T25', 'T26')
+if ($resetScenarios -contains $Scenario -and -not $ConfirmReset) {
+    $what = if ($Scenario -eq 'T12') { 'the database of S3' } else { 'the databases of S1..S4 (dev cluster)' }
+    Write-Host "$Scenario deletes $what. Run again with -ConfirmReset to go on." -ForegroundColor Yellow
+    exit 2
+}
 $scripts = $PSScriptRoot
 $root = Split-Path -Parent $scripts
 $cliJar = Join-Path $root 'cli-client\target\cli-client.jar'
