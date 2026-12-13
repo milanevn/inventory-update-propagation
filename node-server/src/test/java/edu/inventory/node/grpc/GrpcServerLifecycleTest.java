@@ -7,12 +7,15 @@ import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.contracts.v1.ReplicationServiceGrpc;
+import edu.inventory.node.config.ClusterAuthProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.NodeState;
 import edu.inventory.node.core.NodeStateRepository;
 import io.grpc.BindableService;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,7 +39,7 @@ class GrpcServerLifecycleTest {
     @Test void keepsANonDaemonThreadAliveWhileTheServerRunsAndReleasesItOnStop() throws Exception {
         NodeProperties props = new NodeProperties("S1", "PRIMARY", freePort());
         GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
-                List.of(new FakeNodeService()), props, nodeState("PRIMARY"));
+                List.of(new FakeNodeService()), List.of(), props, nodeState("PRIMARY"));
 
         lifecycle.start();
         try {
@@ -58,7 +61,7 @@ class GrpcServerLifecycleTest {
     @Test void servesEveryRegisteredService() throws Exception {
         int port = freePort();
         GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
-                List.of(new FakeNodeService(), new FakeReplicationService()),
+                List.of(new FakeNodeService(), new FakeReplicationService()), List.of(),
                 new NodeProperties("S2", "REPLICA", port),
                 nodeState("REPLICA"));
         lifecycle.start();
@@ -75,10 +78,33 @@ class GrpcServerLifecycleTest {
         }
     }
 
+    /** T20: the token interceptor bean wraps the services the lifecycle serves. */
+    @Test void appliesEveryRegisteredInterceptorToTheServices() throws Exception {
+        int port = freePort();
+        GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
+                List.of(new FakeNodeService(), new FakeReplicationService()),
+                List.of(new ClusterTokenInterceptor(new ClusterAuthProperties("secret"))),
+                new NodeProperties("S2", "REPLICA", port),
+                nodeState("REPLICA"));
+        lifecycle.start();
+        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", port).usePlaintext().build();
+        try {
+            StatusRuntimeException refused = assertThrows(StatusRuntimeException.class, () ->
+                    ReplicationServiceGrpc.newBlockingStub(channel).withDeadlineAfter(3, TimeUnit.SECONDS)
+                            .applyEvents(EventBatch.getDefaultInstance()));
+            assertEquals(Status.Code.UNAUTHENTICATED, refused.getStatus().getCode());
+            assertEquals("fake", NodeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(3, TimeUnit.SECONDS)
+                    .getStatus(NodeStatusRequest.getDefaultInstance()).getNodeId());
+        } finally {
+            channel.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+            lifecycle.stop();
+        }
+    }
+
     @Test void logsDurableRoleFromNodeStateInsteadOfConfiguration(CapturedOutput output) throws Exception {
         int port = freePort();
         GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
-                List.of(new FakeNodeService()),
+                List.of(new FakeNodeService()), List.of(),
                 new NodeProperties("S1", "PRIMARY", port),
                 nodeState("REPLICA"));
 
@@ -95,7 +121,7 @@ class GrpcServerLifecycleTest {
         when(unreadable.read()).thenThrow(new IllegalStateException("db down"));
         int port = freePort();
         GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
-                List.of(new FakeNodeService()),
+                List.of(new FakeNodeService()), List.of(),
                 new NodeProperties("S1", "PRIMARY", port),
                 unreadable);
 
@@ -110,7 +136,7 @@ class GrpcServerLifecycleTest {
 
     @Test void rejectsTwoBeansForTheSameService() throws Exception {
         GrpcServerLifecycle lifecycle = new GrpcServerLifecycle(
-                List.<BindableService>of(new FakeNodeService(), new FakeNodeService()),
+                List.<BindableService>of(new FakeNodeService(), new FakeNodeService()), List.of(),
                 new NodeProperties("S1", "PRIMARY", freePort()),
                 nodeState("PRIMARY"));
         IllegalStateException error = assertThrows(IllegalStateException.class, lifecycle::start);

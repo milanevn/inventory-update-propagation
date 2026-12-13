@@ -15,8 +15,8 @@ import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterAll;
@@ -87,7 +87,7 @@ class ReplicationFetchIT extends AbstractNodeIT {
     private TransactionTemplate tx;
 
     @BeforeAll void openChannel() {
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
         stub = ReplicationServiceGrpc.newBlockingStub(channel);
         tx = new TransactionTemplate(transactionManager);
     }

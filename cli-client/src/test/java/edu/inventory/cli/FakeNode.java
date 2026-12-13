@@ -17,7 +17,11 @@ import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
+import io.grpc.Metadata;
 import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 
@@ -37,6 +41,8 @@ final class FakeNode implements AutoCloseable {
     final List<String> inventoryQueries = new CopyOnWriteArrayList<>();
     /** Errors returned by the next write RPCs (ExecuteCommand, UpdatePolicy), one per call. */
     final Queue<Status> writeFailures = new ConcurrentLinkedQueue<>();
+    /** {@code authorization} header of every call, "method -> value" ("-" when absent). */
+    final List<String> authorizations = new CopyOnWriteArrayList<>();
     private final Server server;
 
     FakeNode(String nodeId, String role, long epoch, long appliedSeq, String nodeStatus) throws IOException {
@@ -46,6 +52,7 @@ final class FakeNode implements AutoCloseable {
         server = Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create())
                 .addService(new Node())
                 .addService(new Inventory())
+                .intercept(new RecordAuthorization())
                 .build()
                 .start();
     }
@@ -66,6 +73,19 @@ final class FakeNode implements AutoCloseable {
         }
         observer.onError(failure.asRuntimeException());
         return true;
+    }
+
+    private final class RecordAuthorization implements ServerInterceptor {
+        private static final Metadata.Key<String> AUTHORIZATION =
+                Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER);
+
+        @Override
+        public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata headers,
+                                                           ServerCallHandler<Q, R> next) {
+            String value = headers.get(AUTHORIZATION);
+            authorizations.add(call.getMethodDescriptor().getBareMethodName() + " -> " + (value == null ? "-" : value));
+            return next.startCall(call, headers);
+        }
     }
 
     private final class Node extends NodeServiceGrpc.NodeServiceImplBase {

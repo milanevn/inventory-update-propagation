@@ -74,6 +74,9 @@ function Get-NodeStatus([string[]]$targets) {
 }
 
 $started = @()
+# Shared token of the internal RPCs (docs/thiet-ke.md, section 5), the same for every node. The default is for
+# the local cluster only: set the same CLUSTER_TOKEN in the console of every node of a real deployment.
+if (-not $env:CLUSTER_TOKEN) { $env:CLUSTER_TOKEN = 'local_only_change_me' }
 foreach ($n in $nodes) {
     $id = "S$n"
     $port = if ($GrpcPort) { $GrpcPort } else { 9100 + $n }

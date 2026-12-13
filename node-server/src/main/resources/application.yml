@@ -29,6 +29,10 @@ cluster:
     s2: ${PEER_S2:localhost:9102}
     s3: ${PEER_S3:localhost:9103}
     s4: ${PEER_S4:localhost:9104}
+  auth:
+    # Shared token of ApplyEvents, FetchEvents, UpdatePolicy and Promote (docs/thiet-ke.md, section 5).
+    # The default is for the local cluster only; set CLUSTER_TOKEN on every node of a real deployment.
+    token: ${CLUSTER_TOKEN:local_only_change_me}
 replication:
   worker:
     # Start the send worker with the node. Integration tests set false and start it themselves.

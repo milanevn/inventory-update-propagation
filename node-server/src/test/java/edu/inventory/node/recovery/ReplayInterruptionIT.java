@@ -18,8 +18,8 @@ import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.replication.ReplicationTransportException;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -103,7 +103,7 @@ class ReplayInterruptionIT extends AbstractNodeIT {
         FAIL_SECOND_PAGE.set(false);
         SCRIPTED_PRIMARY = new PeerStatus("S2", "PRIMARY", 1, 3, 3, "READY");
         clearTables();
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
     }
 
     @AfterEach void tearDown() throws InterruptedException {

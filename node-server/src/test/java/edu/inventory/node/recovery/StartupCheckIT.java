@@ -13,8 +13,8 @@ import edu.inventory.node.replication.PeerNodeStatus;
 import edu.inventory.node.replication.PeerStatusProbe;
 import edu.inventory.node.replication.ReplicationTransportException;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -91,7 +91,7 @@ class StartupCheckIT extends AbstractNodeIT {
         assertEquals(0L, state.lastIssuedSeq());
         assertTrue(gate.isOpen());
 
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             StatusRuntimeException error = assertThrows(StatusRuntimeException.class, () -> InventoryServiceGrpc
                     .newBlockingStub(channel)

@@ -20,8 +20,8 @@ import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
@@ -141,7 +141,7 @@ class ReplicationRetryCatchupIT extends AbstractNodeIT {
     private InventoryServiceGrpc.InventoryServiceBlockingStub inventoryStub;
 
     @BeforeAll void openChannel() {
-        primaryChannel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        primaryChannel = TestChannels.local(grpcPort());
         inventoryStub = InventoryServiceGrpc.newBlockingStub(primaryChannel);
     }
 

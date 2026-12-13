@@ -3,6 +3,7 @@ package edu.inventory.node.grpc;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
+import edu.inventory.node.config.ClusterAuthProperties;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventCodec;
@@ -43,7 +44,7 @@ class GrpcPeerStatusClientTest {
         GrpcReplicationTransport transport = new GrpcReplicationTransport(
                 new NodeProperties("S1", "REPLICA", 9101),
                 new ClusterProperties(Map.of("s2", "localhost:" + port, "s3", "localhost:1")),
-                new EventCodec());
+                new EventCodec(), new ClusterAuthProperties("test-token"));
         try {
             GrpcPeerStatusClient client = new GrpcPeerStatusClient(transport);
 
@@ -70,7 +71,7 @@ class GrpcPeerStatusClientTest {
         GrpcReplicationTransport transport = new GrpcReplicationTransport(
                 new NodeProperties("S1", "REPLICA", 9101),
                 new ClusterProperties(Map.of("s2", "localhost:" + port)),
-                new EventCodec());
+                new EventCodec(), new ClusterAuthProperties("test-token"));
         try {
             GrpcPeerStatusClient client = new GrpcPeerStatusClient(transport);
             assertTrue(client.fetchStatus("S2").isEmpty());

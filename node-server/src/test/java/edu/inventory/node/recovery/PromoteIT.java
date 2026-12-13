@@ -10,8 +10,8 @@ import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.recovery.PeerStatusClient.PeerStatus;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -265,7 +265,7 @@ class PromoteIT extends AbstractNodeIT {
     }
 
     private PromoteReply promote(long expectedEpoch) throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(5, TimeUnit.SECONDS)
@@ -276,7 +276,7 @@ class PromoteIT extends AbstractNodeIT {
     }
 
     private NodeStatusReply getStatus() throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(grpcPort());
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(3, TimeUnit.SECONDS)

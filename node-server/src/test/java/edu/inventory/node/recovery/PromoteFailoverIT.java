@@ -4,8 +4,8 @@ import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.node.support.NodeCluster;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -120,8 +120,7 @@ class PromoteFailoverIT {
     }
 
     private static PromoteReply promote(NodeCluster cluster, String nodeId) {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", cluster.grpcPort(nodeId))
-                .usePlaintext().build();
+        ManagedChannel channel = TestChannels.local(cluster.grpcPort(nodeId));
         try {
             long expectedEpoch = cluster.status(nodeId).getEpoch();
             return NodeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS)

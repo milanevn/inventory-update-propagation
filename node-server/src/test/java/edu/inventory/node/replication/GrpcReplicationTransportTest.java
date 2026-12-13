@@ -5,6 +5,7 @@ import edu.inventory.contracts.v1.OperationType;
 import edu.inventory.contracts.v1.ReplicationEvent;
 import edu.inventory.domain.EventEnvelope;
 import edu.inventory.domain.EventFetchTransport.FetchBatch;
+import edu.inventory.node.config.ClusterAuthProperties;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventCodec;
@@ -24,7 +25,7 @@ class GrpcReplicationTransportTest {
     private final GrpcReplicationTransport transport = new GrpcReplicationTransport(
             new NodeProperties("S3", "REPLICA", 9103),
             new ClusterProperties(Map.of("s1", "localhost:9101")),
-            codec);
+            codec, new ClusterAuthProperties("test-token"));
 
     @Test void parsesValidContiguousFetchReply() {
         EventEnvelope e1 = codec.envelope(UUID.randomUUID(), 1, 2, UUID.randomUUID(),
