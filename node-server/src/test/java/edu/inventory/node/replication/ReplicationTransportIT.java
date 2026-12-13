@@ -1,6 +1,5 @@
 package edu.inventory.node.replication;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.ApplyCode;
 import edu.inventory.contracts.v1.ApplyReply;
 import edu.inventory.contracts.v1.CommandReply;
@@ -20,6 +19,7 @@ import edu.inventory.node.core.EventPayload.ProductCreated;
 import edu.inventory.node.core.EventPayload.StockIn;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;

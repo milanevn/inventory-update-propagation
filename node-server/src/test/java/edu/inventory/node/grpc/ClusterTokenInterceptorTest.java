@@ -20,6 +20,7 @@ import edu.inventory.node.config.ClusterAuthProperties;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.ServerInterceptors;
 import io.grpc.Status;
@@ -34,8 +35,12 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,20 +106,41 @@ class ClusterTokenInterceptorTest {
         }
     }
 
-    @Test void onlyReplicationServiceUpdatePolicyAndPromoteRequireToken() {
-        assertTrue(ClusterTokenInterceptor.requiresToken(ReplicationServiceGrpc.getApplyEventsMethod().getFullMethodName()));
-        assertTrue(ClusterTokenInterceptor.requiresToken(ReplicationServiceGrpc.getFetchEventsMethod().getFullMethodName()));
-        assertTrue(ClusterTokenInterceptor.requiresToken(NodeServiceGrpc.getUpdatePolicyMethod().getFullMethodName()));
-        assertTrue(ClusterTokenInterceptor.requiresToken(NodeServiceGrpc.getPromoteMethod().getFullMethodName()));
-        assertFalse(ClusterTokenInterceptor.requiresToken(NodeServiceGrpc.getGetStatusMethod().getFullMethodName()));
-        assertFalse(ClusterTokenInterceptor.requiresToken(InventoryServiceGrpc.getExecuteCommandMethod().getFullMethodName()));
-        assertFalse(ClusterTokenInterceptor.requiresToken(InventoryServiceGrpc.getGetInventoryMethod().getFullMethodName()));
-        assertFalse(ClusterTokenInterceptor.requiresToken(InventoryServiceGrpc.getListInventoryMethod().getFullMethodName()));
+    /**
+     * Every RPC of the three services, with whether it needs the token (docs/thiet-ke.md, section 5). An RPC
+     * added to the {@code .proto} fails this test until it is classified here, so it never ends up open by default.
+     */
+    private static final Map<String, Boolean> NEEDS_TOKEN = Map.of(
+            ReplicationServiceGrpc.getApplyEventsMethod().getFullMethodName(), true,
+            ReplicationServiceGrpc.getFetchEventsMethod().getFullMethodName(), true,
+            NodeServiceGrpc.getUpdatePolicyMethod().getFullMethodName(), true,
+            NodeServiceGrpc.getPromoteMethod().getFullMethodName(), true,
+            NodeServiceGrpc.getGetStatusMethod().getFullMethodName(), false,
+            InventoryServiceGrpc.getExecuteCommandMethod().getFullMethodName(), false,
+            InventoryServiceGrpc.getGetInventoryMethod().getFullMethodName(), false,
+            InventoryServiceGrpc.getListInventoryMethod().getFullMethodName(), false);
+
+    @Test void everyRpcIsClassifiedAndOnlyReplicationUpdatePolicyAndPromoteRequireToken() {
+        Set<String> all = Stream.of(ReplicationServiceGrpc.getServiceDescriptor(),
+                        NodeServiceGrpc.getServiceDescriptor(), InventoryServiceGrpc.getServiceDescriptor())
+                .flatMap(service -> service.getMethods().stream())
+                .map(MethodDescriptor::getFullMethodName)
+                .collect(Collectors.toSet());
+        assertEquals(all, NEEDS_TOKEN.keySet(), "classify every RPC of the .proto in NEEDS_TOKEN");
+        NEEDS_TOKEN.forEach((method, needsToken) ->
+                assertEquals(needsToken, ClusterTokenInterceptor.requiresToken(method), method));
     }
 
-    @Test void blankTokenIsRejectedAtStartup() {
+    @Test void blankOrNonAsciiTokenIsRejectedAtStartup() {
         assertThrows(IllegalArgumentException.class, () -> new ClusterAuthProperties(null));
         assertThrows(IllegalArgumentException.class, () -> new ClusterAuthProperties(" "));
+        assertThrows(IllegalArgumentException.class, () -> new ClusterAuthProperties("mật-khẩu"));
+        assertThrows(IllegalArgumentException.class, () -> new ClusterAuthProperties("tab\there"));
+    }
+
+    @Test void localDefaultTokenIsRecognised() {
+        assertTrue(new ClusterAuthProperties(ClusterAuthProperties.LOCAL_DEFAULT_TOKEN).isLocalDefault());
+        assertFalse(new ClusterAuthProperties(TOKEN).isLocalDefault());
     }
 
     private void assertEveryProtectedRpcRefused(String authorization) throws InterruptedException {

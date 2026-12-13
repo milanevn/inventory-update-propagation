@@ -1,6 +1,5 @@
 package edu.inventory.node.replication;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.FetchReply;
 import edu.inventory.contracts.v1.FetchRequest;
 import edu.inventory.contracts.v1.ReplicationEvent;
@@ -16,6 +15,7 @@ import edu.inventory.node.core.IssuedSeq;
 import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;

@@ -1,6 +1,5 @@
 package edu.inventory.node.recovery;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryQuery;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
@@ -22,6 +21,7 @@ import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.recovery.InvariantCheckService.CheckResult;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;

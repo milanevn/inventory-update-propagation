@@ -1,6 +1,5 @@
 package edu.inventory.node.policy;
 
-import edu.inventory.node.support.TestChannels;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -32,6 +31,7 @@ import edu.inventory.node.replication.ReplicationSender;
 import edu.inventory.node.replication.RetryBackoff;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.MutableClock;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;

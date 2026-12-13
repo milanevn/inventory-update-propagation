@@ -1,10 +1,10 @@
 package edu.inventory.node.recovery;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.node.support.NodeCluster;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import org.junit.jupiter.api.Test;
 

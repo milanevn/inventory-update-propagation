@@ -1,12 +1,12 @@
 package edu.inventory.node.inventory;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandReply;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryQuery;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
 import edu.inventory.contracts.v1.OperationType;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;

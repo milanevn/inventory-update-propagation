@@ -57,7 +57,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
 | `PEER_S1` … `PEER_S4` | Địa chỉ `host:port` của các node | `localhost:9101` … `localhost:9104` |
-| `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế mục 5, quyết định 7). Node kiểm `authorization: Bearer <token>` trên `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`, thiếu hoặc sai thì trả `UNAUTHENTICATED`; `InventoryService` và `GetStatus` không cần token. Node gửi token khi gọi peer, CLI gửi khi gọi node. Mọi node và CLI phải dùng cùng giá trị; để trống thì node không khởi động | `local_only_change_me` (chỉ dùng cục bộ; `run-local.ps1`, `run-node.ps1` đặt giá trị này nếu biến chưa có) |
+| `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế mục 5, quyết định 7). Node kiểm `authorization: Bearer <token>` trên `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`, thiếu hoặc sai thì trả `UNAUTHENTICATED`; `InventoryService` và `GetStatus` không cần token. Node gửi token khi gọi peer, CLI gửi khi gọi node. Mọi node và CLI phải dùng cùng giá trị. Biến chưa đặt thì node dùng giá trị mặc định (`application.yml`) và ghi cảnh báo `CLUSTER_TOKEN is the local default`; `run-local.ps1`, `run-node.ps1` và CLI coi biến rỗng như chưa đặt. Node chỉ từ chối khởi động khi chạy thẳng `java -jar` với token rỗng (biến rỗng hoặc `--cluster.auth.token=`), hoặc token chứa ký tự ngoài ASCII in được | `local_only_change_me` (chỉ dùng cục bộ) |
 
 CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node, và `CLUSTER_TOKEN` cho `promote`, `set-delay`, `set-batch`.
 

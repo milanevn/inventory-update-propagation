@@ -1,10 +1,10 @@
 package edu.inventory.node;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

@@ -195,7 +195,11 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | | `UpdatePolicy` | Đổi `delaySeconds` hoặc `batchSize`; tạo `POLICY_CHANGE` | Có |
 | | `Promote` | Đưa node lên primary; nhận `expected_epoch`, trả `new_epoch`, `start_seq`, nguồn của S4 | Có |
 
-**Xác thực:** token dùng chung trong metadata `authorization: Bearer <token>`, đọc từ biến môi trường `CLUSTER_TOKEN`, kiểm tra bằng `ServerInterceptor`.
+**Xác thực:** token dùng chung trong metadata `authorization: Bearer <token>`, đọc từ biến môi trường `CLUSTER_TOKEN`, kiểm tra bằng `ServerInterceptor` trên các RPC cột "Cần token" ghi "Có"; thiếu token, sai token hoặc không có tiền tố `Bearer ` thì trả `UNAUTHENTICATED` và service không chạy. Node gửi token khi gọi mọi RPC tới peer; CLI gửi token trong mọi lệnh.
+
+- `CLUSTER_TOKEN` chưa đặt thì dùng giá trị mặc định `local_only_change_me` (trong `application.yml`, `run-local.ps1`, `run-node.ps1` và CLI), chỉ dùng cho cụm cục bộ. Node chạy với giá trị mặc định thì ghi cảnh báo khi khởi động. Triển khai thật phải đặt cùng một giá trị ở cả 4 node và máy chạy CLI.
+- Node không khởi động khi token nhận được rỗng (chỉ xảy ra khi chạy thẳng `java -jar` với biến rỗng hoặc `--cluster.auth.token=`; script và CLI coi biến rỗng như chưa đặt) hoặc chứa ký tự ngoài ASCII in được (0x20–0x7E), vì header gRPC không mang được ký tự đó. CLI gặp token như vậy thì lệnh gọi node trả `INVALID_ARGUMENT`, các lệnh không gọi node (`help`) vẫn chạy.
+- Interceptor chạy trước service, nên node `QUARANTINED` hoặc `RESTORING` nhận RPC cần token mà thiếu hoặc sai token thì trả `UNAUTHENTICATED`, không phải `UNAVAILABLE`.
 
 | Mã gRPC | Khi nào |
 |---|---|
@@ -203,7 +207,7 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | `NOT_FOUND` | Nhập, xuất hoặc truy vấn sản phẩm chưa có |
 | `ALREADY_EXISTS` | Tạo sản phẩm đã có |
 | `FAILED_PRECONDITION` | Không đủ tồn kho; nhập kho làm tồn vượt giới hạn; node không phải primary; `ApplyEvents` tới node đang là primary khi epoch bên gửi không cũ hơn epoch của node; `FetchEvents` có epoch mới hơn epoch của node trả lời (node đó là primary cũ); điều kiện promote không thỏa |
-| `UNAUTHENTICATED` | Thiếu hoặc sai token |
+| `UNAUTHENTICATED` | Thiếu hoặc sai token trên RPC cần token; được kiểm trước mọi mã khác, kể cả `UNAVAILABLE` |
 | `UNAVAILABLE` | Không kết nối được peer; cơ sở dữ liệu của node không khả dụng (chờ tối đa `DB_CONNECTION_TIMEOUT_MS`, mặc định 2000 ms); node đang `QUARANTINED` hoặc `RESTORING` (trừ `GetStatus`) |
 | `DEADLINE_EXCEEDED` | Hết thời gian chờ |
 

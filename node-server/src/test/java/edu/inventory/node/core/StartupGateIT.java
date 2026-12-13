@@ -1,6 +1,5 @@
 package edu.inventory.node.core;
 
-import edu.inventory.node.support.TestChannels;
 import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.EventBatch;
 import edu.inventory.contracts.v1.FetchRequest;
@@ -13,6 +12,7 @@ import edu.inventory.contracts.v1.ReplicationServiceGrpc;
 import edu.inventory.node.config.StartupCheckProperties;
 import edu.inventory.node.core.EventPayload.ProductCreated;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;

@@ -23,10 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Runs the CLI against fake nodes on free local ports. Unreachable nodes use port 1 (connection refused). */
 class InventoryCliTest {
     private static final String DOWN = "localhost:1";
+    /** CLUSTER_TOKEN given to the CLI under test, so no test depends on the environment of the machine. */
+    private static final String TOKEN = "cli-test-token";
 
     private final List<FakeNode> started = new ArrayList<>();
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
+    private String token = TOKEN;
     private final List<Duration> sleeps = new ArrayList<>();
 
     @AfterEach void stopNodes() throws InterruptedException {
@@ -160,7 +163,7 @@ class InventoryCliTest {
         assertTrue(out().contains("accepted: BATCH_SIZE=4 configuration_version=2"), out());
         // T20: UpdatePolicy needs the cluster token (docs/thiet-ke.md, section 5).
         assertEquals(2, s1.authorizations.stream()
-                .filter(("UpdatePolicy -> Bearer " + InventoryCli.clusterToken(System.getenv()))::equals).count(),
+                .filter(("UpdatePolicy -> Bearer " + TOKEN)::equals).count(),
                 s1.authorizations.toString());
     }
 
@@ -211,7 +214,7 @@ class InventoryCliTest {
         assertTrue(out().contains("node=S2 role=PRIMARY epoch=2 issued=105 applied=105 lag=0"), out());
         assertTrue(out().contains("node=S4 role=REPLICA epoch=1 issued=0 applied=102 lag=3"), out());
         // T20: promote needs the cluster token (docs/thiet-ke.md, section 5).
-        assertTrue(s2.authorizations.contains("Promote -> Bearer " + InventoryCli.clusterToken(System.getenv())),
+        assertTrue(s2.authorizations.contains("Promote -> Bearer " + TOKEN),
                 s2.authorizations.toString());
     }
 
@@ -220,6 +223,19 @@ class InventoryCliTest {
         assertEquals("s3cret", InventoryCli.clusterToken(Map.of("CLUSTER_TOKEN", "s3cret")));
         assertEquals(InventoryCli.LOCAL_CLUSTER_TOKEN, InventoryCli.clusterToken(Map.of()));
         assertEquals(InventoryCli.LOCAL_CLUSTER_TOKEN, InventoryCli.clusterToken(Map.of("CLUSTER_TOKEN", " ")));
+    }
+
+    /** A non-ASCII CLUSTER_TOKEN fails only the calls, with a clear message; help still works. */
+    @Test void nonAsciiTokenFailsTheCallNotTheCli() throws Exception {
+        FakeNode s1 = start("S1", "PRIMARY", 1, 10, "READY");
+        Map<String, String> nodes = Map.of("S1", s1.target());
+
+        token = "mật-khẩu";
+
+        assertEquals(InventoryCli.OK, run(nodes, "help"));
+        assertEquals(InventoryCli.FAILED, run(nodes, "set-delay", "5"));
+        assertTrue(err().contains("CLUSTER_TOKEN must contain printable ASCII characters only"), err());
+        assertTrue(s1.policyUpdates.isEmpty());
     }
 
     @Test void statusWarnsAboutTwoPrimariesInSameEpoch() throws Exception {
@@ -244,7 +260,7 @@ class InventoryCliTest {
             }
         }
         InventoryCli cli = new InventoryCli(ordered, new PrintStream(out, true, StandardCharsets.UTF_8),
-                new PrintStream(err, true, StandardCharsets.UTF_8), sleeps::add);
+                new PrintStream(err, true, StandardCharsets.UTF_8), sleeps::add, token);
         return cli.run(args);
     }
 

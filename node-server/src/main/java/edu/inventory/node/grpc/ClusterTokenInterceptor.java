@@ -38,6 +38,10 @@ public class ClusterTokenInterceptor implements ServerInterceptor {
 
     public ClusterTokenInterceptor(ClusterAuthProperties properties) {
         this.expected = properties.token().getBytes(StandardCharsets.UTF_8);
+        if (properties.isLocalDefault()) {
+            log.warn("CLUSTER_TOKEN is the local default '{}': set the same CLUSTER_TOKEN on every node "
+                    + "and the CLI outside the local cluster", ClusterAuthProperties.LOCAL_DEFAULT_TOKEN);
+        }
     }
 
     static boolean requiresToken(String fullMethodName) {

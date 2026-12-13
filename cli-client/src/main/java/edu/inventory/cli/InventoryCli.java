@@ -92,17 +92,19 @@ public final class InventoryCli {
     private final PrintStream out;
     private final PrintStream err;
     private final Sleeper sleeper;
+    private final String clusterToken;
 
-    InventoryCli(Map<String, String> nodes, PrintStream out, PrintStream err, Sleeper sleeper) {
+    InventoryCli(Map<String, String> nodes, PrintStream out, PrintStream err, Sleeper sleeper, String clusterToken) {
         this.nodes = new LinkedHashMap<>(nodes);
         this.out = out;
         this.err = err;
         this.sleeper = sleeper;
+        this.clusterToken = clusterToken;
     }
 
     public static void main(String[] args) throws InterruptedException {
         InventoryCli cli = new InventoryCli(NodeAddresses.fromEnvironment(System.getenv()), System.out, System.err,
-                duration -> Thread.sleep(duration));
+                duration -> Thread.sleep(duration), clusterToken(System.getenv()));
         System.exit(cli.run(args));
     }
 
@@ -354,21 +356,27 @@ public final class InventoryCli {
 
     /**
      * Header added to every call; promote, set-delay and set-batch need it (docs/thiet-ke.md, section 5).
+     * A token outside printable ASCII cannot travel in a gRPC header: the call fails with
+     * {@code INVALID_ARGUMENT} instead of the CLI failing before any command runs.
      */
     static Metadata authorization(String token) {
+        if (!token.chars().allMatch(c -> c >= 0x20 && c <= 0x7E)) {
+            throw Status.INVALID_ARGUMENT
+                    .withDescription("CLUSTER_TOKEN must contain printable ASCII characters only")
+                    .asRuntimeException();
+        }
         Metadata headers = new Metadata();
         headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token);
         return headers;
     }
 
-    private static final Metadata AUTHORIZATION = authorization(clusterToken(System.getenv()));
-
     /** One channel per call: the CLI makes a handful of calls per run. Plaintext: trusted LAN only. */
-    private static <T> T call(String target, Function<ManagedChannel, T> rpc) {
+    private <T> T call(String target, Function<ManagedChannel, T> rpc) {
+        Metadata authorization = authorization(clusterToken);
         ManagedChannel channel;
         try {
             channel = ManagedChannelBuilder.forTarget(target).usePlaintext()
-                    .intercept(MetadataUtils.newAttachHeadersInterceptor(AUTHORIZATION)).build();
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(authorization)).build();
         } catch (IllegalArgumentException e) {
             throw Status.INVALID_ARGUMENT.withDescription("bad address " + target + ": " + e.getMessage())
                     .asRuntimeException();
