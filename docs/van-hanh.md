@@ -84,16 +84,31 @@ Các script chạy node đặt sẵn tùy chọn JVM khởi động nhanh và đ
 
 ## 5. Triển khai trên 4 máy
 
-Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe trên `localhost`; chỉ cổng gRPC được mở ra mạng LAN. gRPC truyền plaintext, nên chỉ triển khai trong mạng LAN tin cậy.
+Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe trên `localhost`; chỉ cổng gRPC được mở ra mạng LAN. gRPC truyền plaintext, nên chỉ triển khai trong mạng LAN tin cậy. Máy chạy CLI có thể là một trong 4 máy hoặc máy thứ năm trong cùng mạng.
 
-1. **Trên mỗi máy:** checkout cùng một commit, chạy `.\mvnw.cmd -B -ntp clean install`, cài PostgreSQL 16 và khởi tạo instance của node đó, ví dụ `.\scripts\local-pg.ps1 init -Node S2`.
-2. **Mở cổng gRPC trên firewall** (cần quyền Administrator, mạng ở chế độ *Private*; gỡ bằng `Remove-NetFirewallRule` khi xong):
+| Máy | Node | Cổng gRPC mở ra LAN | PostgreSQL (chỉ `localhost`) |
+|---|---|---|---|
+| Máy 1 | S1 (primary ban đầu) | 9101 | 5541 |
+| Máy 2, 3, 4 | S2, S3, S4 | 9102, 9103, 9104 | 5542, 5543, 5544 |
+
+1. **Chuẩn bị trên mỗi máy:** cài JDK 21 và PostgreSQL 16 ([mục 1](#1-cài-đặt)), checkout **cùng một commit**, chạy `.\mvnw.cmd -B -ntp clean install`, rồi khởi tạo và bật instance của node trên máy đó:
+
+   ```powershell
+   .\scripts\local-pg.ps1 init -Node S2
+   .\scripts\local-pg.ps1 start -Node S2
+   ```
+
+   Cơ sở dữ liệu của cả 4 node phải còn mới (chưa từng chạy node, hoặc đã `local-pg.ps1 reset -Node Sx`): S1 chỉ lên `PRIMARY` khi mọi peer trả lời và đều ở `seq` 0 ([mục 3](#3-cấu-hình), biến `NODE_ROLE`).
+2. **Ghi lại địa chỉ IP** của từng máy (`ipconfig`, dòng `IPv4 Address` của card mạng đang nối LAN) và gửi cho cả nhóm. Mạng phải ở chế độ *Private*; kiểm tra bằng `Get-NetConnectionProfile`, đổi bằng `Set-NetConnectionProfile -InterfaceAlias '<ten card>' -NetworkCategory Private` (cần quyền Administrator).
+3. **Mở cổng gRPC trên firewall** của máy chạy node (cần quyền Administrator):
 
    ```powershell
    New-NetFirewallRule -DisplayName "inventory-node S2 gRPC" -Direction Inbound -Protocol TCP -LocalPort 9102 -Action Allow -Profile Private
    ```
 
-3. **Khởi động** theo thứ tự S4, S3, S2, S1, với địa chỉ peer và token dùng chung qua biến môi trường. Cả 4 máy và máy chạy CLI đặt cùng một `CLUSTER_TOKEN`; khác token thì RPC nội bộ (gửi sự kiện, replay, `promote`, `set-delay`, `set-batch`) bị từ chối `UNAUTHENTICATED`:
+   Không mở cổng PostgreSQL. Gỡ quy tắc khi xong: `Remove-NetFirewallRule -DisplayName "inventory-node S2 gRPC"`.
+4. **Thống nhất token dùng chung.** Một người tạo token, ví dụ `[guid]::NewGuid().ToString('N')`, rồi gửi riêng cho các máy (không commit, không dán vào kênh công khai). Token chỉ gồm ký tự ASCII in được. Cả 4 máy và máy chạy CLI đặt cùng giá trị; khác token thì RPC nội bộ (gửi sự kiện, replay, `promote`, `set-delay`, `set-batch`) bị từ chối `UNAUTHENTICATED`.
+5. **Khởi động** theo thứ tự S4, S3, S2, rồi S1 sau cùng, mỗi node trong một console riêng. Trên **mọi** máy (4 máy chạy node và máy chạy CLI), console phải đặt token và địa chỉ của **cả 4** node `PEER_S1` … `PEER_S4`, kể cả node của chính máy; thiếu một biến thì biến đó lấy mặc định `localhost` và máy không gọi được node tương ứng. Thay `<ip-sN>` bằng IP ở bước 2:
 
    ```powershell
    $env:CLUSTER_TOKEN = '<token-chung-cua-nhom>'
@@ -104,7 +119,20 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
    .\scripts\run-node.ps1 -Id S2
    ```
 
-4. **Kiểm tra** từ máy client: `.\scripts\cluster-status.ps1 <ip-s1>:9101 <ip-s2>:9102 <ip-s3>:9103 <ip-s4>:9104`. Node trả lời qua `localhost` trên chính máy đó nhưng không trả lời từ máy khác thì nguyên nhân là firewall.
+   `run-node.ps1` in lại `PEER_S1` … `PEER_S4` khi khởi động; dòng nào ghi `(default from application.yml)` là quên đặt biến. Log hiện thẳng trong console (không ghi vào `logs\sN.log`). Node đã nhận ghi và sự kiện khi console có dòng `startup check done`; còn `startup check waiting for peers` thì peer chưa lên hoặc chưa gọi được (xem bước 6). S1 khởi động sau cùng để lúc nó kiểm tra, cả ba replica đã trả lời.
+6. **Kiểm tra kết nối** từ một máy bất kỳ tới từng node: `Test-NetConnection <ip-s2> -Port 9102` phải có `TcpTestSucceeded : True`. Node trả lời qua `localhost` trên chính máy đó nhưng không trả lời từ máy khác thì nguyên nhân là firewall hoặc mạng chưa ở chế độ *Private*. Nhiều mạng Wi-Fi công cộng hoặc của trường chặn kết nối giữa các máy; khi đó dùng router hoặc điểm phát Wi-Fi riêng.
+7. **Kiểm tra cụm** từ máy chạy CLI, trong console đã đặt `CLUSTER_TOKEN` và `PEER_S1` … `PEER_S4` như bước 5:
+
+   ```powershell
+   .\scripts\cluster-status.ps1 <ip-s1>:9101 <ip-s2>:9102 <ip-s3>:9103 <ip-s4>:9104
+   java -jar cli-client\target\cli-client.jar create P001 "But bi" cay
+   java -jar cli-client\target\cli-client.jar stock-in P001 10
+   java -jar cli-client\target\cli-client.jar inventory P001
+   ```
+
+   Cả 4 node `READY`, S1 `PRIMARY`; sau `stock-in`, `inventory` cho thấy S2 có ngay, S3 có sau `delaySeconds`, S4 có khi đủ `batchSize` lệnh. Các lệnh khác của CLI dùng như trên cụm cục bộ, CLI tìm node theo `PEER_S1` … `PEER_S4`.
+8. **Chèn lỗi bằng tay:** `fault.ps1` và `e2e.ps1` chỉ dùng cho cụm trên một máy. Trên 4 máy: đóng console hoặc `Stop-Process` tiến trình `java` của node để giả lập crash (`Ctrl+C` là dừng có kiểm soát); rút cáp mạng hoặc tắt Wi-Fi của máy để cắt node khỏi cụm (cả hai chiều). Không dùng cách tắt quy tắc firewall: cách này chỉ chặn chiều vào, và kết nối gRPC đang mở có thể vẫn chạy tiếp; xử lý sự cố theo [mục 6](#6-quy-trình-xử-lý-sự-cố). Muốn chạy lại một node thì mở console mới, đặt lại biến như bước 5.
+9. **Dọn dẹp:** dừng node (`Ctrl+C`), `.\scripts\local-pg.ps1 stop -Node Sx`, gỡ quy tắc firewall ở bước 3. Muốn chạy lại từ đầu với cụm mới tinh thì `local-pg.ps1 reset -Node Sx -Force` trên cả 4 máy.
 
 ## 6. Quy trình xử lý sự cố
 
