@@ -1,5 +1,8 @@
 package edu.inventory.node.replication;
 
+import edu.inventory.contracts.v1.ApplyCode;
+import edu.inventory.contracts.v1.ApplyReply;
+import edu.inventory.contracts.v1.EventBatch;
 import edu.inventory.contracts.v1.FetchReply;
 import edu.inventory.contracts.v1.FetchRequest;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
@@ -10,6 +13,7 @@ import edu.inventory.node.config.ClusterAuthProperties;
 import edu.inventory.node.config.ClusterProperties;
 import edu.inventory.node.config.NodeProperties;
 import edu.inventory.node.core.EventCodec;
+import edu.inventory.node.core.EventPayload.StockIn;
 import io.grpc.Metadata;
 import io.grpc.Server;
 import io.grpc.ServerCall;
@@ -25,6 +29,7 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -58,10 +63,13 @@ class GrpcReplicationTransportAuthTest {
     }
 
     @Test void everyCallToAPeerCarriesTheClusterToken() {
+        transport.applyEvents("S1", 1, List.of(new EventCodec().envelope(UUID.randomUUID(), 1, 1,
+                UUID.randomUUID(), new StockIn("P-01", 10, "IN-1-1"))));
         transport.fetchEvents("S1", "S3", 1, 0, 10);
         transport.getStatus("S1");
 
-        assertEquals(List.of("FetchEvents -> Bearer peer-token", "GetStatus -> Bearer peer-token"), received);
+        assertEquals(List.of("ApplyEvents -> Bearer peer-token", "FetchEvents -> Bearer peer-token",
+                "GetStatus -> Bearer peer-token"), received);
     }
 
     private final class RecordAuthorization implements ServerInterceptor {
@@ -75,6 +83,11 @@ class GrpcReplicationTransportAuthTest {
     }
 
     private static final class FakeReplicationService extends ReplicationServiceGrpc.ReplicationServiceImplBase {
+        @Override public void applyEvents(EventBatch request, StreamObserver<ApplyReply> observer) {
+            observer.onNext(ApplyReply.newBuilder().setResult(ApplyCode.APPLIED).setEpoch(1).setLastAppliedSeq(1).build());
+            observer.onCompleted();
+        }
+
         @Override public void fetchEvents(FetchRequest request, StreamObserver<FetchReply> observer) {
             observer.onNext(FetchReply.getDefaultInstance());
             observer.onCompleted();
