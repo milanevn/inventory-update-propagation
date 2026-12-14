@@ -11,7 +11,6 @@ import edu.inventory.contracts.v1.NodeStatusRequest;
 import edu.inventory.contracts.v1.OperationType;
 import edu.inventory.node.InventoryNodeApplication;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.StatusRuntimeException;
 import org.flywaydb.core.Flyway;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -101,6 +100,9 @@ public final class NodeCluster implements AutoCloseable {
             for (String id : ids) {
                 cluster.startNode(id);
             }
+            for (String id : ids) {
+                cluster.awaitReady(id);
+            }
             return cluster;
         } catch (RuntimeException e) {
             try {
@@ -158,6 +160,18 @@ public final class NodeCluster implements AutoCloseable {
         return awaitLastAppliedSeq(nodeId, seq, DEFAULT_TIMEOUT);
     }
 
+    public NodeStatusReply awaitReady(String nodeId) {
+        return awaitReady(nodeId, DEFAULT_TIMEOUT);
+    }
+
+    public NodeStatusReply awaitReady(String nodeId, Duration timeout) {
+        return await("READY on " + nodeId)
+                .atMost(timeout)
+                .pollInterval(Duration.ofMillis(20))
+                .ignoreException(StatusRuntimeException.class)
+                .until(() -> status(nodeId), reply -> "READY".equals(reply.getStatus()));
+    }
+
     public NodeStatusReply awaitLastAppliedSeq(String nodeId, long seq, Duration timeout) {
         return await("last_applied_seq >= " + seq + " on " + nodeId)
                 .atMost(timeout)
@@ -181,11 +195,28 @@ public final class NodeCluster implements AutoCloseable {
 
     /** Starts a stopped node again on the same port and database (no Flyway clean). */
     public void restart(String nodeId) {
+        restart(nodeId, false);
+    }
+
+    /**
+     * Starts a stopped node again on the same port and database, optionally enabling the safe startup
+     * check ({@code node.startup-check.enabled}) so a stored primary checks peer epochs before opening.
+     */
+    public void restart(String nodeId, boolean startupCheckEnabled) {
         String id = known(nodeId);
         if (contexts.containsKey(id)) {
             throw new IllegalStateException(id + " is running; stop it first");
         }
-        startNode(id);
+        startNode(id, startupCheckEnabled);
+    }
+
+    /** Wipes a stopped node's database (Flyway clean) to simulate database loss before {@link #restart}. */
+    public void wipeDatabase(String nodeId) {
+        String id = known(nodeId);
+        if (contexts.containsKey(id)) {
+            throw new IllegalStateException(id + " is running; stop it before wiping its database");
+        }
+        prepareDatabase(id);
     }
 
     /**
@@ -240,6 +271,10 @@ public final class NodeCluster implements AutoCloseable {
     }
 
     private void startNode(String id) {
+        startNode(id, false);
+    }
+
+    private void startNode(String id, boolean startupCheckEnabled) {
         List<String> args = new ArrayList<>(List.of(
                 "--spring.datasource.url=" + AbstractNodeIT.databaseUrl(databaseName(id)),
                 "--spring.datasource.username=" + AbstractNodeIT.DB_USER,
@@ -252,9 +287,8 @@ public final class NodeCluster implements AutoCloseable {
                 "--node.id=" + id,
                 "--node.role=" + (PRIMARY_NODE.equals(id) ? "PRIMARY" : "REPLICA"),
                 "--node.grpc-port=" + ports.get(id),
-                // Safe startup off, as in AbstractNodeIT: a fresh S1 would wait for every peer, and peers
-                // outside the cluster never answer.
-                "--node.startup-check.enabled=false"));
+                // Safe startup off by default, as in AbstractNodeIT: a fresh S1 would wait for every peer.
+                "--node.startup-check.enabled=" + startupCheckEnabled));
         for (String peer : ALL_NODES) {
             Integer port = ports.get(peer);
             String address = port == null ? AbstractNodeIT.UNREACHABLE_PEER : "localhost:" + port;
@@ -288,7 +322,7 @@ public final class NodeCluster implements AutoCloseable {
     private ManagedChannel channel(String nodeId) {
         String id = known(nodeId);
         return channels.computeIfAbsent(id, ignored ->
-                ManagedChannelBuilder.forAddress("localhost", ports.get(id)).usePlaintext().build());
+                TestChannels.local(ports.get(id)));
     }
 
     private String known(String nodeId) {

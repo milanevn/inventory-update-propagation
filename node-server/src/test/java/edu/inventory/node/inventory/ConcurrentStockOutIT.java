@@ -5,8 +5,8 @@ import edu.inventory.contracts.v1.CommandRequest;
 import edu.inventory.contracts.v1.InventoryServiceGrpc;
 import edu.inventory.contracts.v1.OperationType;
 import edu.inventory.node.support.AbstractNodeIT;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterEach;
@@ -50,7 +50,7 @@ class ConcurrentStockOutIT extends AbstractNodeIT {
 
     @BeforeEach void connect() {
         resetNode();
-        channel = ManagedChannelBuilder.forAddress("localhost", grpcPort()).usePlaintext().build();
+        channel = TestChannels.local(grpcPort());
         stub = InventoryServiceGrpc.newBlockingStub(channel);
     }
 

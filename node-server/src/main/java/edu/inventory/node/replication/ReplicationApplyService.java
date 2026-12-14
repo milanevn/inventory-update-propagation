@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Replica-side event application ({@code ReplicationService.ApplyEvents}, docs/thiet-ke.md section 4
@@ -80,14 +81,22 @@ public class ReplicationApplyService {
     public DeliveryReceipt applyEvents(String sourceNodeId, String destinationNodeId,
                                        long senderEpoch, List<EventEnvelope> events) {
         validateBatch(destinationNodeId, senderEpoch, events);
+        AtomicBoolean observedNewerEpoch = new AtomicBoolean(false);
         try {
-            return Objects.requireNonNull(tx.execute(status -> applyInTransaction(sourceNodeId, senderEpoch, events)));
+            return Objects.requireNonNull(tx.execute(status ->
+                    applyInTransaction(sourceNodeId, senderEpoch, events, observedNewerEpoch)));
+        } catch (NodeNotReplicaException error) {
+            if (observedNewerEpoch.get()) {
+                publisher.publishEvent(new StaleEpochDetected(senderEpoch, sourceNodeId, "ApplyEvents"));
+            }
+            throw error;
         } catch (ReplicaDivergedException divergence) {
             return quarantineAfterDivergence(sourceNodeId, senderEpoch, divergence);
         }
     }
 
-    private DeliveryReceipt applyInTransaction(String sourceNodeId, long senderEpoch, List<EventEnvelope> events) {
+    private DeliveryReceipt applyInTransaction(String sourceNodeId, long senderEpoch, List<EventEnvelope> events,
+                                               AtomicBoolean observedNewerEpoch) {
         long firstSeq = events.get(0).seq();
         long lastSeq = events.get(events.size() - 1).seq();
         UUID firstEventId = events.get(0).eventId();
@@ -113,6 +122,9 @@ public class ReplicationApplyService {
         }
 
         if (!"REPLICA".equals(state.role())) {
+            if (senderEpoch > state.epoch()) {
+                observedNewerEpoch.set(true);
+            }
             log.warn("node_id={} rejected ApplyEvents: role={} source={} sender_epoch={} epoch={} seq={}..{} event_id={}",
                     properties.id(), state.role(), sourceNodeId, senderEpoch, state.epoch(), firstSeq, lastSeq, firstEventId);
             throw new NodeNotReplicaException("Node " + properties.id() + " is " + state.role());

@@ -155,6 +155,38 @@ public class NodeStateRepository {
     }
 
     /**
+     * Transitions the node to {@code REPLICA} + {@code RESTORING} at {@code seq = 0} when starting
+     * recovery replay, keeping {@code epoch} unchanged. Call under {@link #lockForWrite()}.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void resetForReplay() {
+        jdbc.update("""
+                UPDATE node_state
+                   SET role = 'REPLICA',
+                       last_issued_seq = 0,
+                       last_applied_seq = 0,
+                       status = 'RESTORING',
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE singleton = TRUE""");
+    }
+
+    /**
+     * Completes recovery replay once the invariant check succeeds. Call under {@link #lockForWrite()}.
+     *
+     * @throws IllegalStateException if the node is no longer a {@code RESTORING} {@code REPLICA}
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void markReadyFromRestoring() {
+        int updated = jdbc.update("""
+                UPDATE node_state
+                   SET status = 'READY', updated_at = CURRENT_TIMESTAMP
+                 WHERE singleton = TRUE AND role = 'REPLICA' AND status = 'RESTORING'""");
+        if (updated != 1) {
+            throw new IllegalStateException("Cannot mark node READY from RESTORING: " + read());
+        }
+    }
+
+    /**
      * Stores {@code initialRole} only if the node has no role yet (fresh database). Called once at startup
      * by {@code NodeRoleInitializer}; opens its own transaction (see the class comment).
      *

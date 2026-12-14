@@ -74,6 +74,7 @@ java -jar $cli promote                         # đưa node mới nhất lên pr
 
 - Lệnh ghi (`create`, `stock-in`, `stock-out`, `set-delay`, `set-batch`) tự tìm primary qua `GetStatus` và tự sinh `request_id`, in ra trước khi gửi. Khi node không trả lời hoặc hết thời gian chờ, CLI gửi lại với cùng `request_id` tối đa 3 lần. Muốn tự gửi lại một lệnh, thêm `--request-id <uuid>` đã in ra.
 - Hai node cùng là `PRIMARY` trong cùng epoch: CLI báo lỗi và không gửi lệnh ghi.
+- `create`, `stock-in`, `stock-out` nhận thêm `--node S2` (hoặc `host:port`): gửi thẳng tới node đó, không tìm primary, để kiểm tra node không phải primary từ chối ghi (`FAILED_PRECONDITION`).
 - Địa chỉ node lấy từ `PEER_S1` … `PEER_S4` (mặc định `localhost:9101` … `localhost:9104`). `status` nhận thêm danh sách `host:port` nếu muốn hỏi node khác.
 - Mã thoát: `0` thành công, `1` lỗi (kể cả khi có node không trả lời), `2` sai cú pháp.
 

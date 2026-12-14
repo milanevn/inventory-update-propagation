@@ -21,8 +21,10 @@ import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.stub.MetadataUtils;
 
 import java.io.PrintStream;
 import java.time.Duration;
@@ -76,6 +78,10 @@ public final class InventoryCli {
               --request-id <uuid>   reuse the request id printed by an earlier attempt; the node answers a request
                                     it already processed with the stored result (default: a new random UUID)
 
+            Options of create, stock-in, stock-out:
+              --node <node>         send to this node (S1..S4 or host:port) whatever its role, instead of the
+                                    primary; a node that is not the primary refuses with FAILED_PRECONDITION (T22)
+
             Node addresses come from PEER_S1..PEER_S4 (default localhost:9101..9104).
             Exit code: 0 success, 1 failure, 2 invalid usage.
             """;
@@ -90,17 +96,19 @@ public final class InventoryCli {
     private final PrintStream out;
     private final PrintStream err;
     private final Sleeper sleeper;
+    private final String clusterToken;
 
-    InventoryCli(Map<String, String> nodes, PrintStream out, PrintStream err, Sleeper sleeper) {
+    InventoryCli(Map<String, String> nodes, PrintStream out, PrintStream err, Sleeper sleeper, String clusterToken) {
         this.nodes = new LinkedHashMap<>(nodes);
         this.out = out;
         this.err = err;
         this.sleeper = sleeper;
+        this.clusterToken = clusterToken;
     }
 
     public static void main(String[] args) throws InterruptedException {
         InventoryCli cli = new InventoryCli(NodeAddresses.fromEnvironment(System.getenv()), System.out, System.err,
-                duration -> Thread.sleep(duration));
+                duration -> Thread.sleep(duration), clusterToken(System.getenv()));
         System.exit(cli.run(args));
     }
 
@@ -122,14 +130,14 @@ public final class InventoryCli {
                 case "create" -> {
                     arguments.expect(3, "create <product_code> <product_name> <unit>");
                     List<String> p = arguments.positional();
-                    yield executeCommand(arguments.requestId(), CommandRequest.newBuilder()
+                    yield executeCommand(arguments.requestId(), arguments.node(), CommandRequest.newBuilder()
                             .setOperation(OperationType.CREATE_PRODUCT)
                             .setProductCode(p.get(0)).setProductName(p.get(1)).setUnit(p.get(2)));
                 }
                 case "stock-in", "stock-out" -> {
                     arguments.expect(2, arguments.command() + " <product_code> <quantity>");
                     List<String> p = arguments.positional();
-                    yield executeCommand(arguments.requestId(), CommandRequest.newBuilder()
+                    yield executeCommand(arguments.requestId(), arguments.node(), CommandRequest.newBuilder()
                             .setOperation("stock-in".equals(arguments.command()) ? OperationType.STOCK_IN
                                     : OperationType.STOCK_OUT)
                             .setProductCode(p.get(0)).setQuantity(parseLong(p.get(1), "quantity")));
@@ -163,10 +171,12 @@ public final class InventoryCli {
 
     // ---- writes on the primary ------------------------------------------------------------------------------
 
-    private int executeCommand(Optional<String> requestId, CommandRequest.Builder request) throws InterruptedException {
+    private int executeCommand(Optional<String> requestId, Optional<String> node, CommandRequest.Builder request)
+            throws InterruptedException {
         String id = requestId.orElseGet(() -> UUID.randomUUID().toString());
         CommandRequest command = request.setRequestId(id).build();
-        return writeToPrimary(id, target -> {
+        Optional<String> fixedTarget = node.map(n -> NodeAddresses.resolve(nodes, n));
+        return writeToPrimary(id, fixedTarget, target -> {
             CommandReply reply = call(target, channel -> InventoryServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS).executeCommand(command));
             return "committed: node=%s epoch=%d seq=%d event_id=%s%s%s".formatted(target, reply.getEpoch(),
@@ -180,7 +190,7 @@ public final class InventoryCli {
         String id = requestId.orElseGet(() -> UUID.randomUUID().toString());
         PolicyUpdateRequest request = PolicyUpdateRequest.newBuilder()
                 .setPolicyType(type).setNewValue(value).setAdminRequestId(id).build();
-        return writeToPrimary(id, target -> {
+        return writeToPrimary(id, Optional.empty(), target -> {
             PolicyUpdateReply reply = call(target, channel -> NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(RPC_DEADLINE_SECONDS, TimeUnit.SECONDS).updatePolicy(request));
             return "%s: %s=%d configuration_version=%d%s".formatted(reply.getAccepted() ? "accepted" : "not accepted",
@@ -192,28 +202,18 @@ public final class InventoryCli {
     /**
      * Finds the primary and sends the write, up to {@link #MAX_ATTEMPTS} times with the same request id. The
      * primary is looked up again before every attempt. Two PRIMARY nodes in the same epoch stop the write (T24).
+     * With {@code fixedTarget} (option {@code --node}) the write goes to that node without looking for the primary.
      */
-    private int writeToPrimary(String requestId, Function<String, String> send) throws InterruptedException {
+    private int writeToPrimary(String requestId, Optional<String> fixedTarget, Function<String, String> send)
+            throws InterruptedException {
         out.println("request_id=" + requestId);
         Duration backoff = FIRST_BACKOFF;
         for (int attempt = 1; ; attempt++) {
-            List<TargetStatus> statuses = NodeStatusCli.fetchAll(List.copyOf(nodes.values()));
-            String target;
-            switch (ClusterView.choosePrimary(statuses)) {
-                case PrimaryChoice.Found found -> target = found.primary().target();
-                case PrimaryChoice.Ambiguous a -> {
-                    err.println("error: several nodes are PRIMARY in epoch " + a.epoch() + ": "
-                            + ClusterView.describe(a.primaries()) + "; nothing was sent. Wait until one steps down"
-                            + " (check with: status), then retry with --request-id " + requestId);
-                    return FAILED;
-                }
-                case PrimaryChoice.NoPrimary none -> {
-                    err.println("error: no node answered GetStatus as PRIMARY; nothing was sent."
-                            + " If the primary is down, run: promote");
-                    printUnanswered(statuses);
-                    return FAILED;
-                }
+            Optional<String> chosen = fixedTarget.isPresent() ? fixedTarget : findPrimary(requestId);
+            if (chosen.isEmpty()) {
+                return FAILED;
             }
+            String target = chosen.get();
             try {
                 out.println(send.apply(target));
                 return OK;
@@ -230,6 +230,28 @@ public final class InventoryCli {
                         + backoff.toMillis() + " ms with the same request_id");
                 sleeper.sleep(backoff);
                 backoff = backoff.multipliedBy(2);
+            }
+        }
+    }
+
+    /** The primary's address, or empty after printing why no write is sent. */
+    private Optional<String> findPrimary(String requestId) throws InterruptedException {
+        List<TargetStatus> statuses = NodeStatusCli.fetchAll(List.copyOf(nodes.values()));
+        switch (ClusterView.choosePrimary(statuses)) {
+            case PrimaryChoice.Found found -> {
+                return Optional.of(found.primary().target());
+            }
+            case PrimaryChoice.Ambiguous a -> {
+                err.println("error: several nodes are PRIMARY in epoch " + a.epoch() + ": "
+                        + ClusterView.describe(a.primaries()) + "; nothing was sent. Wait until one steps down"
+                        + " (check with: status), then retry with --request-id " + requestId);
+                return Optional.empty();
+            }
+            case PrimaryChoice.NoPrimary none -> {
+                err.println("error: no node answered GetStatus as PRIMARY; nothing was sent."
+                        + " If the primary is down, run: promote");
+                printUnanswered(statuses);
+                return Optional.empty();
             }
         }
     }
@@ -286,8 +308,9 @@ public final class InventoryCli {
 
     private int promote() throws InterruptedException {
         List<TargetStatus> before = NodeStatusCli.fetchAll(List.copyOf(nodes.values()));
+        Optional<NodeStatusReply> primaryBefore = NodeStatusCli.selectPrimary(before);
         for (TargetStatus status : before) {
-            out.println(NodeStatusCli.formatLine(status, Optional.empty()));
+            out.println(NodeStatusCli.formatLine(status, primaryBefore));
         }
         TargetStatus candidate;
         switch (ClusterView.planPromote(before)) {
@@ -340,11 +363,38 @@ public final class InventoryCli {
         return status.getCode() + (status.getDescription() == null ? "" : " " + status.getDescription());
     }
 
+    /** Default of {@code CLUSTER_TOKEN}, the same as the node's: for the local cluster only. */
+    static final String LOCAL_CLUSTER_TOKEN = "local_only_change_me";
+
+    /** Token sent as {@code authorization: Bearer <token>}: {@code CLUSTER_TOKEN}, else the local default. */
+    static String clusterToken(Map<String, String> environment) {
+        String token = environment.get("CLUSTER_TOKEN");
+        return token == null || token.isBlank() ? LOCAL_CLUSTER_TOKEN : token;
+    }
+
+    /**
+     * Header added to every call; promote, set-delay and set-batch need it (docs/thiet-ke.md, section 5).
+     * A token outside printable ASCII cannot travel in a gRPC header: the call fails with
+     * {@code INVALID_ARGUMENT} instead of the CLI failing before any command runs.
+     */
+    static Metadata authorization(String token) {
+        if (!token.chars().allMatch(c -> c >= 0x20 && c <= 0x7E)) {
+            throw Status.INVALID_ARGUMENT
+                    .withDescription("CLUSTER_TOKEN must contain printable ASCII characters only")
+                    .asRuntimeException();
+        }
+        Metadata headers = new Metadata();
+        headers.put(Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER), "Bearer " + token);
+        return headers;
+    }
+
     /** One channel per call: the CLI makes a handful of calls per run. Plaintext: trusted LAN only. */
-    private static <T> T call(String target, Function<ManagedChannel, T> rpc) {
+    private <T> T call(String target, Function<ManagedChannel, T> rpc) {
+        Metadata authorization = authorization(clusterToken);
         ManagedChannel channel;
         try {
-            channel = ManagedChannelBuilder.forTarget(target).usePlaintext().build();
+            channel = ManagedChannelBuilder.forTarget(target).usePlaintext()
+                    .intercept(MetadataUtils.newAttachHeadersInterceptor(authorization)).build();
         } catch (IllegalArgumentException e) {
             throw Status.INVALID_ARGUMENT.withDescription("bad address " + target + ": " + e.getMessage())
                     .asRuntimeException();
@@ -424,7 +474,7 @@ public final class InventoryCli {
                     .contains(command)) {
                 throw new UsageException("--request-id is not an option of " + command);
             }
-            if (node != null && !"inventory".equals(command)) {
+            if (node != null && !List.of("inventory", "create", "stock-in", "stock-out").contains(command)) {
                 throw new UsageException("--node is not an option of " + command);
             }
             return new Arguments(command, List.copyOf(positional), Optional.ofNullable(requestId),
