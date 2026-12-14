@@ -600,9 +600,14 @@ function Invoke-T10 {
     $last = $base
     for ($i = 1; $i -lt $n; $i++) { $last = Invoke-Write @('stock-in', $code, '1') 1 }
     if (-not (Wait-Until { (Get-NodeApplied 'S2') -ge $last })) { throw "S2 did not apply seq $last" }
-    # A batch is sent only when full (docs/thiet-ke.md section 4); give S2 a moment to show it does not send.
-    Start-Sleep -Seconds 3
-    Assert-True "S4 still waits: $($n - 1) events are not a batch (S4 at $base, S2 cursor for S4 at $base)" ((Get-NodeApplied 'S4') -eq $base -and (Get-S2CursorForS4) -eq $base) "S4=$(Get-NodeApplied 'S4') cursor=$(Get-S2CursorForS4)"
+    # A batch is sent only when full (docs/thiet-ke.md section 4). S4 must stay at $base for several passes
+    # of S2's replication worker (poll interval read from its log), not for a fixed time. A partial send
+    # that came later would still fail the checks of Assert-BatchArrived (one ApplyEvents, n members).
+    $poll = Find-Log 'S2' 'replication worker started \(poll=(\d+) ms\)'
+    $pollMs = if ($poll -and $poll.Line -match 'poll=(\d+) ms') { [int]$Matches[1] } else { 500 }
+    $windowMs = [Math]::Max(3000, 10 * $pollMs)
+    $sent = Wait-Until { (Get-NodeApplied 'S4') -ne $base -or (Get-S2CursorForS4) -ne $base } ([int][Math]::Ceiling($windowMs / 1000))
+    Assert-True "S4 still waits: $($n - 1) events are not a batch (S4 and S2 cursor for S4 stay at $base for $windowMs ms, 10 polls of $pollMs ms)" (-not $sent) "S4=$(Get-NodeApplied 'S4') cursor=$(Get-S2CursorForS4)"
     Invoke-Fault 'stop-node' 'S2'
     $end = Invoke-Write @('stock-in', $code, '1') 1
     Assert-True 'S1 keeps taking writes and S3 receives them while S2 is down' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
