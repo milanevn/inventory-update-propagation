@@ -108,7 +108,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
 
    Không mở cổng PostgreSQL. Gỡ quy tắc khi xong: `Remove-NetFirewallRule -DisplayName "inventory-node S2 gRPC"`.
 4. **Thống nhất token dùng chung.** Một người tạo token, ví dụ `[guid]::NewGuid().ToString('N')`, rồi gửi riêng cho các máy (không commit, không dán vào kênh công khai). Token chỉ gồm ký tự ASCII in được. Cả 4 máy và máy chạy CLI đặt cùng giá trị; khác token thì RPC nội bộ (gửi sự kiện, replay, `promote`, `set-delay`, `set-batch`) bị từ chối `UNAUTHENTICATED`.
-5. **Khởi động** theo thứ tự S4, S3, S2, rồi S1 sau cùng, mỗi node trong một console riêng. Trong console đó đặt token và địa chỉ của **cả 4** node (kể cả node của chính máy), thay `<ip-sN>` bằng IP ở bước 2:
+5. **Khởi động** theo thứ tự S4, S3, S2, rồi S1 sau cùng, mỗi node trong một console riêng. Trên **mọi** máy (4 máy chạy node và máy chạy CLI), console phải đặt token và địa chỉ của **cả 4** node `PEER_S1` … `PEER_S4`, kể cả node của chính máy; thiếu một biến thì biến đó lấy mặc định `localhost` và máy không gọi được node tương ứng. Thay `<ip-sN>` bằng IP ở bước 2:
 
    ```powershell
    $env:CLUSTER_TOKEN = '<token-chung-cua-nhom>'
