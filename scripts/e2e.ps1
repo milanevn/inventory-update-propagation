@@ -20,6 +20,12 @@
        PostgreSQL), stops both nodes and sets S1's cursor for S2 back with psql, checking the new value.
        After the restart it waits until S1's cursor for S2 passes the event again (S1 resent it and got
        the answer), and only then checks the DUPLICATE answer and the quantity.
+  T10  S2, the node that sends batches to S4, restarts while a batch is open. A: n-1 events reached S2,
+       S2 crashes, S1 takes the n-th; after the restart S2 catches up and sends the n events as one batch.
+       B: S4 is down, S2 selected a full batch and retries it; S2 crashes, S1 takes one more event; after
+       the restart S2 retries the same seq range (the extra event is not added) and, with S4 back, S4
+       applies it in one ApplyEvents with the event_ids read from S2 before the crash. In both parts S4
+       stops at the end of the batch, and at the end every node shows the same seq and quantity.
   T12  S3 loses its database: it starts RESTORING, replays the whole log and only then is READY.
        S3 stopped during a replay resumes from last_applied_seq + 1: a replay page (up to 500 events)
        commits in one transaction, too fast to stop the JVM between two pages, so the state such a stop
@@ -82,13 +88,14 @@
 
 .EXAMPLE
   .\scripts\e2e.ps1 T08
+  .\scripts\e2e.ps1 T10
   .\scripts\e2e.ps1 T21 -Node S4
   .\scripts\e2e.ps1 T15 -ConfirmReset
   .\scripts\e2e.ps1 T26 -T26Branch StepDown -ConfirmReset
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('T08', 'T09', 'T12', 'T13', 'T15', 'T16', 'T21', 'T22', 'T24', 'T25', 'T26')]
+    [ValidateSet('T08', 'T09', 'T10', 'T12', 'T13', 'T15', 'T16', 'T21', 'T22', 'T24', 'T25', 'T26')]
     [string]$Scenario,
     [ValidateSet('S3', 'S4')]
     [string]$Node = 'S3',
@@ -552,6 +559,87 @@ function Invoke-T09 {
     $after = Get-S2Applied
     Assert-True 'S2 applied nothing again: last_applied_seq unchanged' ($after -eq $applied) "before=$applied after=$after"
     Assert-True 'S2 and S3 are caught up and the quantity is not doubled' (Wait-CaughtUp @('S2', 'S3') $code) "expected quantity $script:Expected"
+    Show-Snapshot 'after' $code
+}
+
+function Get-S2CursorForS4 { return [long]"$(Invoke-Psql 'S2' "SELECT last_acked_seq FROM replication_progress WHERE peer_id = 'S4'")" }
+
+# "seq event_id" of the events in [from..to] of one node's operation_log, in seq order.
+function Get-EventIds([string]$id, [long]$from, [long]$to) {
+    return @(Invoke-Psql $id "SELECT seq || ' ' || event_id FROM operation_log WHERE seq BETWEEN $from AND $to ORDER BY seq")
+}
+
+# Waits until S4 applied the batch [from..to] and checks how it arrived: one ApplyEvents from S2 acked
+# with exactly that range, one APPLIED line on S4 for it, the same event_ids as S1, nothing past it.
+function Assert-BatchArrived([long]$from, [long]$to, [string[]]$expectedIds, [string]$what) {
+    $arrived = Wait-Until { (Get-NodeApplied 'S4') -ge $to }
+    Assert-True "S4 received the $what (last_applied_seq reaches $to)" $arrived "S4 last_applied_seq=$(Get-NodeApplied 'S4')"
+    $applied = Get-NodeApplied 'S4'
+    Assert-True "S4 stops at the end of the batch: last_applied_seq = $to, not part of the next one" ($applied -eq $to) "S4 last_applied_seq=$applied"
+    $range = "seq=$from\.\.$to "
+    Assert-True "S2 sent the batch seq $from..$to in one ApplyEvents and S4 acked it" (Wait-Log 'S2' "acked destination=S4 code=APPLIED .*$range" 10) "no 'acked destination=S4 code=APPLIED ... $range' in logs\s2.log"
+    Assert-True "S4 applied seq $from..$to in one transaction" (Wait-Log 'S4' "APPLIED source=S2 .*$range" 10) "no 'APPLIED source=S2 ... $range' in logs\s4.log"
+    $onS4 = Get-EventIds 'S4' $from $to
+    Assert-True "the batch members are unchanged: S4 holds the same $($expectedIds.Count) event_ids at seq $from..$to" (($onS4 -join ',') -eq ($expectedIds -join ',')) "expected [$($expectedIds -join ', ')] got [$($onS4 -join ', ')]"
+    $onS4 | ForEach-Object { Write-Out "    | S4 $_" }
+}
+
+function Invoke-T10 {
+    $n = [int]"$(Invoke-Psql 'S2' 'SELECT batch_size FROM replication_policy')"
+    if ($n -lt 2) { throw "T10 needs batchSize >= 2 (an open batch S4 waits for); S2 has batch_size=$n" }
+    $code = New-Product
+    if (-not (Wait-CaughtUp $ids $code)) { throw 'cluster did not catch up before the test' }
+    # Every write below is one business event, so a batch is n writes. Wait-CaughtUp left S4 at the end
+    # of a batch: S2's cursor for S4 is where the next batch starts.
+    $base = Get-NodeApplied 'S1'
+    if (-not (Wait-Until { (Get-S2CursorForS4) -eq $base })) { throw "S2 cursor for S4 is $(Get-S2CursorForS4), expected $base" }
+    Write-Out "  batchSize=$n, S4 and S2's cursor for S4 at seq $base"
+    Show-Snapshot 'before' $code
+
+    Write-Step "A. Restart S2 while S4's batch is still filling: $($n - 1) of $n events before the crash, the last one while S2 is down"
+    $last = $base
+    for ($i = 1; $i -lt $n; $i++) { $last = Invoke-Write @('stock-in', $code, '1') 1 }
+    if (-not (Wait-Until { (Get-NodeApplied 'S2') -ge $last })) { throw "S2 did not apply seq $last" }
+    # A batch is sent only when full (docs/thiet-ke.md section 4). S4 must stay at $base for several passes
+    # of S2's replication worker (poll interval read from its log), not for a fixed time. A partial send
+    # that came later would still fail the checks of Assert-BatchArrived (one ApplyEvents, n members).
+    $poll = Find-Log 'S2' 'replication worker started \(poll=(\d+) ms\)'
+    $pollMs = if ($poll -and $poll.Line -match 'poll=(\d+) ms') { [int]$Matches[1] } else { 500 }
+    $windowMs = [Math]::Max(3000, 10 * $pollMs)
+    $sent = Wait-Until { (Get-NodeApplied 'S4') -ne $base -or (Get-S2CursorForS4) -ne $base } ([int][Math]::Ceiling($windowMs / 1000))
+    Assert-True "S4 still waits: $($n - 1) events are not a batch (S4 and S2 cursor for S4 stay at $base for $windowMs ms, 10 polls of $pollMs ms)" (-not $sent) "S4=$(Get-NodeApplied 'S4') cursor=$(Get-S2CursorForS4)"
+    Invoke-Fault 'stop-node' 'S2'
+    $end = Invoke-Write @('stock-in', $code, '1') 1
+    Assert-True 'S1 keeps taking writes and S3 receives them while S2 is down' (Wait-CaughtUp @('S3') $code) "expected quantity $script:Expected"
+    Assert-True "S4 got nothing while S2 was down (S4 at $base)" ((Get-NodeApplied 'S4') -eq $base) "S4=$(Get-NodeApplied 'S4')"
+    $members = Get-EventIds 'S1' ($base + 1) $end
+    Invoke-Fault 'start-node' 'S2'
+    Assert-True "S2 catches up with S1 after the restart (seq $end)" (Wait-Until { (Get-NodeApplied 'S2') -ge $end }) "S2=$(Get-NodeApplied 'S2')"
+    Assert-BatchArrived ($base + 1) $end $members 'batch filled across the restart'
+    Show-Snapshot 'after A' $code
+
+    Write-Step "B. Restart S2 while a full batch is selected but not delivered: S4 down, S2 retries it"
+    $base = $end
+    Invoke-Fault 'stop-node' 'S4'
+    for ($i = 1; $i -le $n; $i++) { $end = Invoke-Write @('stock-in', $code, '1') 1 }
+    if (-not (Wait-Until { (Get-NodeApplied 'S2') -ge $end })) { throw "S2 did not apply seq $end" }
+    $range = "seq=$($base + 1)\.\.$end "
+    Assert-True "S2 selected the batch seq $($base + 1)..$end and keeps retrying it" (Wait-Log 'S2' "send failed destination=S4 .*$range") "no 'send failed destination=S4 ... $range' in logs\s2.log"
+    $members = Get-EventIds 'S2' ($base + 1) $end
+    $members | ForEach-Object { Write-Out "    | S2 batch $_" }
+    Assert-True "S2's cursor for S4 did not move (still $base)" ((Get-S2CursorForS4) -eq $base) "cursor=$(Get-S2CursorForS4)"
+    Invoke-Fault 'stop-node' 'S2'
+    # One more event while S2 is down: after the restart it must start the next batch, not join this one.
+    $extra = Invoke-Write @('stock-in', $code, '1') 1
+    Invoke-Fault 'start-node' 'S2'
+    Assert-True "S2 catches up with S1 after the restart (seq $extra)" (Wait-Until { (Get-NodeApplied 'S2') -ge $extra }) "S2=$(Get-NodeApplied 'S2')"
+    Assert-True "after the restart S2 retries the same batch seq $($base + 1)..$end (seq $extra not added)" (Wait-Log 'S2' "send failed destination=S4 .*$range") "no 'send failed destination=S4 ... $range' in the new logs\s2.log"
+    Assert-True "S4 got nothing while it was down (S4 at $base)" ((Get-NodeApplied 'S4') -eq $base) "S4=$(Get-NodeApplied 'S4')"
+    Invoke-Fault 'start-node' 'S4'
+    Assert-BatchArrived ($base + 1) $end $members 'batch selected before the restart'
+
+    Write-Step 'Nothing lost or counted twice: every node catches up with the same quantity'
+    Assert-True 'S1..S4 have the same seq and quantity' (Wait-CaughtUp $ids $code) "expected quantity $script:Expected"
     Show-Snapshot 'after' $code
 }
 
