@@ -21,7 +21,13 @@ Client ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA ─
 
 Thiết kế chi tiết: [docs/thiet-ke.md](docs/thiet-ke.md).
 
-**Tình trạng triển khai:** các chức năng của thiết kế đã được cài và có test: ghi nguyên tử tại primary (`InventoryService.ExecuteCommand`, chống trùng request), đọc ở mọi node, `ReplicationService` (`ApplyEvents`, `FetchEvents`), worker gửi theo con trỏ từng đích với retry backoff lưu bền, lấy bù khi thiếu sự kiện, ba chính sách lan truyền (S2 ngay, S3 trễ `delaySeconds`, S4 theo lô `batchSize`) và đổi tham số khi đang chạy qua `UpdatePolicy`. Phần phục hồi gồm khởi động an toàn, kiểm tra bất biến tồn kho lúc khởi động và định kỳ, phục hồi replica bằng replay `FetchEvents`, `NodeService.Promote` thủ công kèm `epoch` và xử lý primary cũ quay lại (tự hạ vai trò, liệt kê cập nhật mất). RPC giữa các node xác thực bằng `CLUSTER_TOKEN`. Không có failover tự động: promote luôn do người vận hành thực hiện. Kiểm chứng trên 4 máy thật trong LAN (T17) chưa chạy; trạng thái từng kịch bản nghiệm thu nằm ở database Kịch bản nghiệm thu, không ghi lại ở đây.
+## Đảm bảo và giới hạn
+
+- **Nhất quán cuối cùng:** replica có thể trả dữ liệu cũ; không có nhất quán mạnh giữa các node.
+- **Không cam kết không mất dữ liệu:** ghi chưa kịp nhân bản khi primary sập sẽ mất, và được liệt kê khi primary cũ quay lại.
+- **Không failover tự động:** primary sập thì cụm ngừng nhận ghi cho đến khi người vận hành chạy `promote`.
+
+Danh sách đầy đủ: [docs/thiet-ke.md](docs/thiet-ke.md) mục 8.
 
 ## Yêu cầu
 
@@ -78,7 +84,7 @@ java -jar $cli promote                         # đưa node mới nhất lên pr
 - Địa chỉ node lấy từ `PEER_S1` … `PEER_S4` (mặc định `localhost:9101` … `localhost:9104`). `status` nhận thêm danh sách `host:port` nếu muốn hỏi node khác.
 - Mã thoát: `0` thành công, `1` lỗi (kể cả khi có node không trả lời), `2` sai cú pháp.
 
-Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory`, `set-delay`, `set-batch`, `promote` đã chạy với server (xem "Tình trạng triển khai").
+Hiện `status`, `create`, `stock-in`, `stock-out`, `inventory`, `set-delay`, `set-batch`, `promote` đã chạy với server.
 
 Cổng, biến môi trường, quản lý cụm, triển khai trên 4 máy và quy trình xử lý sự cố: [docs/van-hanh.md](docs/van-hanh.md).
 
