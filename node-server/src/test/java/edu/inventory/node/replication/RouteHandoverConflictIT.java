@@ -6,9 +6,8 @@ import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.PromoteReply;
 import edu.inventory.contracts.v1.PromoteRequest;
 import edu.inventory.node.support.NodeCluster;
+import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
-import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -16,13 +15,13 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static edu.inventory.node.support.NodeCluster.createProduct;
 import static edu.inventory.node.support.NodeCluster.stockIn;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,13 +33,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ol>
  *   <li>{@code S2} hands over while {@code S3} is still at {@code start_seq - 1}; {@code S1}'s lost write
  *       then reaches {@code S3} before {@code S2}'s delayed {@code EPOCH_START}: {@code CONFLICT},
- *       {@code S3} becomes {@code QUARANTINED}.</li>
+ *       {@code S3} becomes {@code QUARANTINED}, replays from {@code S2} and ends {@code READY} with
+ *       {@code S2}'s data, without the lost write.</li>
  *   <li>{@code S3} already holds the lost write when {@code S2} hands over: {@code S2} must rewind its
  *       cursor to {@code min(last_applied_seq, start_seq - 1)} so that {@code EPOCH_START} is sent
- *       again and the divergence is detected: {@code CONFLICT}, {@code QUARANTINED}.</li>
+ *       again and the divergence is detected: {@code CONFLICT}, then replay to {@code READY} as above.</li>
  *   <li>{@code EPOCH_START} reaches {@code S3} first: {@code S3} moves to epoch 2 and rejects the lost
  *       write with {@code STALE_EPOCH}.</li>
  * </ol>
+ *
+ * <p>{@code S3} stays {@code QUARANTINED} only until the next pass of the replay worker (at most 500 ms),
+ * so the tests check the transitions in the log and the state after replay rather than poll for
+ * {@code QUARANTINED}.
  */
 @ExtendWith(OutputCaptureExtension.class)
 class RouteHandoverConflictIT {
@@ -52,9 +56,10 @@ class RouteHandoverConflictIT {
      * S2 -> S3 stay connected. S1 commits a lost write at seq 3 (t = +1 s) before S2 is promoted to
      * epoch 2 with EPOCH_START at start_seq = 3 (t = +3 s). S2 hands over right after the promote, when
      * S3 has applied only seq 2, so its cursor is 2. At t = +6 s S1's delay expires first and S3 applies
-     * the lost write; at t = +8 s S2 sends EPOCH_START at seq 3 and S3 detects CONFLICT.
+     * the lost write; at t = +8 s S2 sends EPOCH_START at seq 3 and S3 detects CONFLICT, goes
+     * QUARANTINED, replays from S2 and ends READY with stock 17 (the lost 50 units are gone).
      */
-    @Test void lostWriteReachingS3BeforeDelayedEpochStartQuarantinesS3()
+    @Test void lostWriteReachingS3BeforeDelayedEpochStartIsReplacedByReplayFromS2(CapturedOutput output)
             throws InterruptedException {
         try (NodeCluster cluster = NodeCluster.start("S1", "S2", "S3")) {
             // 1. Baseline history seq 1..2 reaches both S2 (immediate) and S3 (after 5 s delay).
@@ -104,19 +109,8 @@ class RouteHandoverConflictIT {
             // 6. t = +8 s: S2 -> S3 delay expires. S2's cursor is still 2 (set right after the promote), so
             //    it sends [seq 3 EPOCH_START, seq 4 STOCK_IN] at epoch 2 and S3 detects CONFLICT at seq 3.
             cluster.clock().advance(Duration.ofSeconds(2));
-            NodeStatusReply quarantinedS3 = awaitQuarantined(cluster, "S3", 2L);
-
-            // S3 did not apply seq 4 from the conflicting batch and refuses client reads while quarantined.
-            assertEquals(3L, quarantinedS3.getLastAppliedSeq());
-            StatusRuntimeException unavailableRead = assertThrows(StatusRuntimeException.class,
-                    () -> cluster.inventory("S3", "P-26"));
-            assertEquals(Status.Code.UNAVAILABLE, unavailableRead.getStatus().getCode());
-
-            // The cursor stays at start_seq - 1: S3 never acknowledged EPOCH_START.
-            awaitConflictRecorded(cluster, "S2", "S3", 2L);
-
-            // TODO(TV2-05 after PR #40 merges): extend this test to assert that ReplayWorker moves S3
-            // from QUARANTINED -> RESTORING -> READY via FetchEvents from S2 and converges to stock = 17.
+            awaitConflictThenReplay(output);
+            awaitConvergedWithS2(cluster, "P-26", 17L);
         }
     }
 
@@ -124,9 +118,11 @@ class RouteHandoverConflictIT {
      * T26 (CONFLICT, lost write arrives before the handover): S3 has already applied S1's lost write at
      * seq 3 when S2 becomes its source with EPOCH_START at start_seq = 3. S2 must set its cursor to
      * min(3, 3 - 1) = 2 and send EPOCH_START again. Starting from S3's last_applied_seq would skip
-     * EPOCH_START and leave S3 READY with the lost 50 units.
+     * EPOCH_START and leave S3 READY with the lost 50 units; with the rewind, S3 detects CONFLICT and
+     * replays from S2 as in the test above.
      */
-    @Test void handoverRewindsToEpochStartWhenS3AlreadyHoldsLostWrite() throws InterruptedException {
+    @Test void handoverRewindsToEpochStartWhenS3AlreadyHoldsLostWrite(CapturedOutput output)
+            throws InterruptedException {
         try (NodeCluster cluster = NodeCluster.start("S1", "S2", "S3")) {
             assertTrue(cluster.execute(createProduct("P-26C", "Hub")).getCommitted());
             assertTrue(cluster.execute(stockIn("P-26C", 10)).getCommitted());
@@ -149,14 +145,12 @@ class RouteHandoverConflictIT {
             assertEquals(3L, promoteNode(cluster, "S2", 1L).getStartSeq());
             assertEquals(4L, cluster.execute("S2", stockIn("P-26C", 7)).getSeq());
 
-            // 4. S2 -> S3 heals. Advance past S3's delay and the longest retry backoff (30 s + 20% jitter).
-            cluster.bean("S2", GrpcReplicationTransport.class)
-                    .overridePeerChannelForTest("S3", "localhost", cluster.grpcPort("S3"));
+            // 4. S2 <-> S3 heals. Advance past S3's delay and the longest retry backoff (30 s + 20% jitter).
+            healTwoWay(cluster, "S2", "S3");
             cluster.clock().advance(Duration.ofSeconds(40));
 
-            NodeStatusReply quarantinedS3 = awaitQuarantined(cluster, "S3", 2L);
-            assertEquals(3L, quarantinedS3.getLastAppliedSeq());
-            awaitConflictRecorded(cluster, "S2", "S3", 2L);
+            awaitConflictThenReplay(output);
+            awaitConvergedWithS2(cluster, "P-26C", 17L);
         }
     }
 
@@ -217,23 +211,44 @@ class RouteHandoverConflictIT {
         }
     }
 
-    private static NodeStatusReply awaitQuarantined(NodeCluster cluster, String nodeId, long epoch) {
-        return await(nodeId + " detects CONFLICT at start_seq and becomes QUARANTINED")
+    /**
+     * Waits for the CONFLICT path of docs/thiet-ke.md sections 4 and 6: S3 refuses S2's batch at start_seq 3,
+     * S2 pauses its route, S3 leaves QUARANTINED for RESTORING and replays to READY in epoch 2.
+     */
+    private static void awaitConflictThenReplay(CapturedOutput output) {
+        List<String> steps = List.of(
+                "node_id=S3 CONFLICT source=S2 epoch=2 seq=3 ",
+                "node_id=S2 CONFLICT destination=S3 epoch=2 seq=3..",
+                "node_id=S3 quarantined replica transitioned QUARANTINED -> RESTORING (epoch=2 ",
+                "node_id=S3 recovery completed RESTORING -> READY epoch=2 ");
+        await("S3 goes CONFLICT -> QUARANTINED -> RESTORING -> READY")
+                .atMost(NodeCluster.DEFAULT_TIMEOUT)
+                .pollInterval(Duration.ofMillis(100))
+                .until(() -> steps.stream().allMatch(output.getOut()::contains));
+        String log = output.getOut();
+        for (int i = 1; i < steps.size(); i++) {
+            assertTrue(log.indexOf(steps.get(i - 1)) < log.indexOf(steps.get(i)),
+                    "'" + steps.get(i - 1) + "' logged before '" + steps.get(i) + "'");
+        }
+    }
+
+    /**
+     * S3 ends READY at S2's position with S2's stock, and S2 resumed its S3 route at that position. S2 asks a
+     * conflict-paused destination for its status every 5 s of the shared clock, so the clock is moved on once.
+     */
+    private static void awaitConvergedWithS2(NodeCluster cluster, String productCode, long expectedQuantity) {
+        NodeStatusReply s2 = cluster.status("S2");
+        NodeStatusReply s3 = await("S3 READY at S2's position after replay")
                 .atMost(NodeCluster.DEFAULT_TIMEOUT)
                 .pollInterval(Duration.ofMillis(50))
                 .ignoreException(StatusRuntimeException.class)
-                .until(() -> cluster.status(nodeId),
-                        st -> "QUARANTINED".equals(st.getStatus()) && st.getEpoch() == epoch);
-    }
-
-    private static void awaitConflictRecorded(NodeCluster cluster, String sourceNode, String destination,
-                                              long expectedCursor) {
-        ReplicationProgress progress = await(sourceNode + " records CONFLICT pause for " + destination)
-                .atMost(NodeCluster.DEFAULT_TIMEOUT)
-                .pollInterval(Duration.ofMillis(50))
-                .until(() -> cluster.bean(sourceNode, ReplicationProgressRepository.class).find(destination),
-                        p -> p.lastError() != null && p.lastError().startsWith("CONFLICT:"));
-        assertEquals(expectedCursor, progress.lastAckedSeq());
+                .until(() -> cluster.status("S3"), st -> "READY".equals(st.getStatus())
+                        && st.getLastAppliedSeq() == s2.getLastIssuedSeq());
+        assertEquals(2L, s3.getEpoch());
+        assertEquals(expectedQuantity, cluster.inventory("S2", productCode).getQuantity());
+        assertEquals(expectedQuantity, cluster.inventory("S3", productCode).getQuantity());
+        cluster.clock().advance(Duration.ofSeconds(5));
+        awaitAckedSeq(cluster, "S2", "S3", s2.getLastIssuedSeq());
     }
 
     private static void partitionTwoWay(NodeCluster cluster, String nodeA, String nodeB) {
@@ -241,11 +256,16 @@ class RouteHandoverConflictIT {
         cluster.bean(nodeB, GrpcReplicationTransport.class).overridePeerChannelForTest(nodeA, "localhost", 1);
     }
 
+    private static void healTwoWay(NodeCluster cluster, String nodeA, String nodeB) {
+        cluster.bean(nodeA, GrpcReplicationTransport.class)
+                .overridePeerChannelForTest(nodeB, "localhost", cluster.grpcPort(nodeB));
+        cluster.bean(nodeB, GrpcReplicationTransport.class)
+                .overridePeerChannelForTest(nodeA, "localhost", cluster.grpcPort(nodeA));
+    }
+
     private static PromoteReply promoteNode(NodeCluster cluster, String nodeId, long expectedEpoch)
             throws InterruptedException {
-        ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", cluster.grpcPort(nodeId))
-                .usePlaintext()
-                .build();
+        ManagedChannel channel = TestChannels.local(cluster.grpcPort(nodeId));
         try {
             return NodeServiceGrpc.newBlockingStub(channel)
                     .withDeadlineAfter(5, TimeUnit.SECONDS)

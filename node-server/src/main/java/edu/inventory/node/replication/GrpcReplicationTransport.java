@@ -275,6 +275,7 @@ public class GrpcReplicationTransport implements ReplicationTransport, PeerStatu
         String destination = normaliseDestination(destinationNode);
         ManagedChannel replacement = ManagedChannelBuilder.forAddress(host, port)
                 .usePlaintext()
+                .intercept(MetadataUtils.newAttachHeadersInterceptor(authorization))
                 .build();
         ManagedChannel previous = channels.put(destination, replacement);
         if (previous != null) {
