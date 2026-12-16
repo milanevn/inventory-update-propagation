@@ -13,6 +13,7 @@ import edu.inventory.node.InventoryNodeApplication;
 import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
 import org.flywaydb.core.Flyway;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -48,7 +49,9 @@ import static org.awaitility.Awaitility.await;
  *   <li>Node {@code Sn} uses database {@code inventory_sn} on the TEST instance (created if missing,
  *       wiped by Flyway {@code clean} in {@link #start}). The single-node database of
  *       {@link AbstractNodeIT} is never touched.</li>
- *   <li>Each node gets a free gRPC port, fixed for the life of the cluster so {@link #restart} keeps it;
+ *   <li>Each node gets a free gRPC port ({@code AbstractNodeIT.freePort()}), fixed for the life of the
+ *       cluster so {@link #restart} keeps it; if a port is taken before its node binds it, {@link #start}
+ *       starts the cluster again on new ports (at most {@value #START_ATTEMPTS} attempts);
  *       {@code cluster.peers} point to the nodes of this cluster, and a node not in the cluster to
  *       {@link AbstractNodeIT#UNREACHABLE_PEER}.</li>
  *   <li>Roles follow epoch 1 of the design: {@code S1} is PRIMARY, the others REPLICA. The replication
@@ -73,6 +76,7 @@ public final class NodeCluster implements AutoCloseable {
 
     private static final String PRIMARY_NODE = "S1";
     private static final List<String> ALL_NODES = List.of("S1", "S2", "S3", "S4");
+    private static final int START_ATTEMPTS = 3;
 
     private final MutableClock clock = new MutableClock();
     private final Map<String, Integer> ports = new LinkedHashMap<>();
@@ -92,6 +96,34 @@ public final class NodeCluster implements AutoCloseable {
     public static NodeCluster start(String... nodeIds) {
         AbstractNodeIT.requireTestDatabase();
         List<String> ids = normalise(nodeIds);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return startOnce(ids);
+            } catch (RuntimeException e) {
+                // A node binds its port only when its context has started, seconds after freePort()
+                // checked it; if another process took it meanwhile, start over on new ports (peers
+                // already started point to the old one, so the whole cluster is restarted).
+                if (attempt >= START_ATTEMPTS || !isPortInUse(e)) {
+                    throw e;
+                }
+                LoggerFactory.getLogger(NodeCluster.class)
+                        .warn("gRPC port taken while starting cluster {} (attempt {}), retrying on new ports",
+                                ids, attempt, e);
+            }
+        }
+    }
+
+    /** True if {@code GrpcServerLifecycle} could not bind its port somewhere in the cause chain. */
+    static boolean isPortInUse(Throwable failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t.getMessage() != null && t.getMessage().startsWith("Cannot bind gRPC port")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static NodeCluster startOnce(List<String> ids) {
         NodeCluster cluster = new NodeCluster(ids);
         try {
             for (String id : ids) {

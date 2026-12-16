@@ -15,11 +15,13 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Base class for integration tests (class name must end with {@code IT}; run by maven-failsafe in
@@ -33,7 +35,7 @@ import java.sql.SQLException;
  *   <li>CI ({@code CI=true}): a missing database FAILS the build.</li>
  *   <li>The schema is wiped (Flyway clean) and migrated once per Spring test context. Tests that
  *       need an empty table must delete their own rows; do not rely on execution order.</li>
- *   <li>gRPC port: each Spring test context gets its own free port, so IT classes with different
+ *   <li>gRPC port: each Spring test context gets its own free port ({@link #freePort()}), so IT classes with different
  *       configuration (hence different cached contexts alive at the same time) never compete for
  *       one port. Call the node on {@link #grpcPort()}; never hardcode 9101..9104.</li>
  *   <li>Connections: those cached contexts each keep a connection pool open, so the pool is capped
@@ -69,6 +71,11 @@ public abstract class AbstractNodeIT {
      * together well below max_connections.
      */
     static final int IT_POOL_SIZE = 4;
+
+    /** Range of {@link #freePort()}; outside the ephemeral range, see there. */
+    static final int PORT_RANGE_START = 20000;
+    static final int PORT_RANGE_END = 32767;
+    private static final Set<Integer> HANDED_OUT_PORTS = ConcurrentHashMap.newKeySet();
 
     @Autowired
     private NodeProperties nodeProperties;
@@ -141,11 +148,29 @@ public abstract class AbstractNodeIT {
         return value == null || value.isBlank() ? fallback : value;
     }
 
+    /**
+     * A free gRPC port for a test node, never handed out twice in this JVM. The node binds it only
+     * seconds later (after its Spring context has started), so the port is taken from
+     * {@link #PORT_RANGE_START}..{@link #PORT_RANGE_END}, below the ephemeral range of Linux
+     * (32768..60999) and Windows (49152..65535): the outgoing connections opened meanwhile (connection
+     * pools, gRPC channels between nodes) never get such a port as their local port. A port from
+     * {@code new ServerSocket(0)} lies inside that range and could be taken by one of them.
+     */
     static int freePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        for (int attempt = 0; attempt < 500; attempt++) {
+            int port = random.nextInt(PORT_RANGE_START, PORT_RANGE_END + 1);
+            if (HANDED_OUT_PORTS.contains(port)) {
+                continue;
+            }
+            try (ServerSocket socket = new ServerSocket(port)) {
+                if (HANDED_OUT_PORTS.add(socket.getLocalPort())) {
+                    return port;
+                }
+            } catch (IOException busyOrReserved) {
+                // in use, or reserved by the OS (Windows excluded port ranges): try another
+            }
         }
+        throw new IllegalStateException("no free port in " + PORT_RANGE_START + ".." + PORT_RANGE_END);
     }
 }
