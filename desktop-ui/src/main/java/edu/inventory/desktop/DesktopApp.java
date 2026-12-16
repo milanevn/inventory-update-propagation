@@ -20,10 +20,12 @@ import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.TableCell;
@@ -37,6 +39,7 @@ import javafx.scene.layout.Region;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 
 import java.time.LocalTime;
@@ -79,6 +82,10 @@ public final class DesktopApp extends Application {
     private final Map<String, VBox> cards = new LinkedHashMap<>();
     private final Map<String, Label[]> cardLabels = new LinkedHashMap<>();
     private final Map<String, Label[]> edgeLabels = new LinkedHashMap<>();
+    /** Caption + arrow cell in front of each card; placed by {@link #placeCards}. */
+    private final Map<String, VBox> edgeBoxes = new LinkedHashMap<>();
+    private GridPane flowGrid;
+    private String layoutKey;
     /** Opening stock of each sample product loaded by the "Nạp sản phẩm mẫu" button. */
     private static final long SEED_QUANTITY = 50;
 
@@ -127,14 +134,22 @@ public final class DesktopApp extends Application {
             VBox.setVgrow(left.getChildren().get(0), Priority.ALWAYS);
             VBox.setVgrow(left.getChildren().get(1), Priority.ALWAYS);
             HBox.setHgrow(left, Priority.ALWAYS);
-            VBox right = buildActions();
+            VBox actions = buildActions();
+            // On a short screen the three panels scroll instead of being cut off at the bottom of the window.
+            ScrollPane right = new ScrollPane(actions);
+            right.setFitToWidth(true);
+            right.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+            right.getStyleClass().add("plain-scroll");
             right.setMinWidth(330);
-            right.setPrefWidth(340);
-            right.setMaxWidth(360);
+            right.setPrefWidth(345);
+            right.setMaxWidth(365);
             root.setCenter(new HBox(14, left, right));
         }
 
-        Scene scene = new Scene(root, config.nodeMode() ? 760 : 1180, config.nodeMode() ? 580 : 800);
+        // The preferred size, shrunk to the free area of the screen (a 1366x768 laptop or a 125 % scaled display).
+        javafx.geometry.Rectangle2D free = Screen.getPrimary().getVisualBounds();
+        Scene scene = new Scene(root, Math.min(config.nodeMode() ? 760 : 1180, free.getWidth() - 16),
+                Math.min(config.nodeMode() ? 580 : 800, free.getHeight() - 40));
         scene.getStylesheets().add(getClass().getResource("/app.css").toExternalForm());
         stage.setTitle(config.nodeMode() ? "Node " + config.localNode() + " — chỉ xem" : "Quản lý kho phân tán");
         stage.setScene(scene);
@@ -224,6 +239,8 @@ public final class DesktopApp extends Application {
         GridPane grid = new GridPane();
         grid.setHgap(6);
         grid.setVgap(10);
+        // Never shorter than the cards need (three rows after a promote): the table and the log shrink instead.
+        grid.setMinHeight(Region.USE_PREF_SIZE);
         // Card, caption, card, caption, card: the five columns fill the whole width.
         double[] widths = {24, 14, 24, 14, 24};
         for (int i = 0; i < widths.length; i++) {
@@ -235,18 +252,38 @@ public final class DesktopApp extends Application {
             }
             grid.getColumnConstraints().add(c);
         }
-        grid.add(made.get("S1"), 0, 0, 1, 2);
-        grid.add(edge("S2"), 1, 0);
-        grid.add(made.get("S2"), 2, 0);
-        grid.add(edge("S3"), 1, 1);
-        grid.add(made.get("S3"), 2, 1);
-        grid.add(edge("S4"), 3, 0);
-        grid.add(made.get("S4"), 4, 0);
-        for (VBox card : made.values()) {
-            GridPane.setFillWidth(card, true);
-            GridPane.setFillHeight(card, true);
+        for (String id : made.keySet()) {
+            edgeBoxes.put(id, edge(id));
+            GridPane.setFillWidth(made.get(id), true);
+            GridPane.setFillHeight(made.get(id), true);
         }
+        flowGrid = grid;
+        placeCards("", Map.of());
         return grid;
+    }
+
+    /** Puts the cards where {@link ClusterLogic#cardLayout} says; redone only when the routes change. */
+    private void placeCards(String primary, Map<String, String> sources) {
+        if (flowGrid == null) {
+            return;
+        }
+        String key = primary + sources;
+        if (key.equals(layoutKey)) {
+            return;
+        }
+        layoutKey = key;
+        Map<String, ClusterLogic.Cell> cells = ClusterLogic.cardLayout(List.copyOf(cards.keySet()), primary, sources);
+        int rows = cells.values().stream().mapToInt(c -> c.row() + 1).max().orElse(1);
+        flowGrid.getChildren().clear();
+        cells.forEach((id, cell) -> {
+            if (cell.column() == 0) {
+                flowGrid.add(cards.get(id), 0, 0, 1, Math.max(2, rows));
+            } else {
+                // Explicit spans: add(node, col, row) keeps the row span of a card that was the primary before.
+                flowGrid.add(edgeBoxes.get(id), cell.column() - 1, cell.row(), 1, 1);
+                flowGrid.add(cards.get(id), cell.column(), cell.row(), 1, 1);
+            }
+        });
     }
 
     /** Caption + arrow for the stream that feeds {@code target}; text is filled in by {@link #renderEdges}. */
@@ -263,7 +300,10 @@ public final class DesktopApp extends Application {
         return box;
     }
 
-    /** Who feeds whom, per the design (thiet-ke.md section 4): S2 and S3 from the primary, S4 from S2. */
+    /**
+     * Who feeds whom, per the design (thiet-ke.md section 4): S2 and S3 from the primary, S4 from S2 (from the
+     * primary when S2 is down), and S1 after a promote "ngay" from the primary like any node that comes back.
+     */
     private void renderEdges(Snapshot snapshot, Optional<NodeStatus> primary) {
         if (edgeLabels.isEmpty()) {
             return;
@@ -273,10 +313,29 @@ public final class DesktopApp extends Application {
         int delay = primary.map(s -> s.reply().getDelaySeconds()).orElse(0);
         int batch = primary.map(s -> s.reply().getBatchSize()).orElse(0);
         String s4Source = s2Alive || p.equals("S2") ? "S2" : p;
-        setEdge("S2", p.isEmpty() || p.equals("S2") ? "" : p + " → S2\nngay");
-        setEdge("S3", p.isEmpty() || p.equals("S3") ? "" : p + " → S3\ntrễ " + delay + " giây");
-        setEdge("S4", p.isEmpty() || p.equals("S4") || s4Source.isEmpty() ? ""
-                : s4Source + " → S4\nlô " + batch + " sự kiện");
+        Map<String, String> sources = new LinkedHashMap<>();
+        if (!p.isEmpty()) {
+            if (!p.equals("S1")) {
+                sources.put("S1", p);
+            }
+            if (!p.equals("S2")) {
+                sources.put("S2", p);
+            }
+            if (!p.equals("S3")) {
+                sources.put("S3", p);
+            }
+            if (!p.equals("S4") && !s4Source.isEmpty()) {
+                sources.put("S4", s4Source);
+            }
+        }
+        placeCards(p, sources);
+        for (String id : edgeLabels.keySet()) {
+            setEdge(id, !sources.containsKey(id) ? "" : sources.get(id) + " → " + id + "\n" + switch (id) {
+                case "S1", "S2" -> "ngay";
+                case "S3" -> "trễ " + delay + " giây";
+                default -> "lô " + batch + " sự kiện";
+            });
+        }
     }
 
     private void setEdge(String target, String caption) {
@@ -296,7 +355,7 @@ public final class DesktopApp extends Application {
             table.getColumns().add(quantityColumn(id));
         }
         table.setPrefHeight(230);
-        table.setMinHeight(150);
+        table.setMinHeight(120);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         table.setPlaceholder(new Label(config.nodeMode() ? "Node này chưa có sản phẩm nào."
                 : "Chưa có sản phẩm. Chọn mã sản phẩm rồi bấm Nhập kho."));
@@ -307,7 +366,7 @@ public final class DesktopApp extends Application {
         });
         Label hint = new Label(config.nodeMode()
                 ? "Số liệu đọc từ chính node " + config.localNode() + "."
-                : "Ô màu cam: số lượng khác primary, đang chờ nhân bản (S3 chờ hết trễ, S4 chờ đủ lô).");
+                : "Ô cam: khác primary, đang chờ nhân bản (S3 chờ hết trễ, S4 chờ đủ lô). Ô xám: node không trả lời.");
         hint.getStyleClass().add("hint");
         updated.getStyleClass().add("hint");
         Label heading = new Label(config.nodeMode() ? "Tồn kho của node " + config.localNode()
@@ -315,6 +374,10 @@ public final class DesktopApp extends Application {
         heading.getStyleClass().add("section");
         Region gap = new Region();
         HBox.setHgrow(gap, Priority.ALWAYS);
+        hint.setWrapText(true);
+        hint.setMinWidth(0);
+        HBox.setHgrow(hint, Priority.SOMETIMES);
+        updated.setMinWidth(Region.USE_PREF_SIZE);
         VBox box = new VBox(6, heading, table, new HBox(16, hint, gap, updated));
         VBox.setVgrow(table, Priority.ALWAYS);
         return box;
@@ -467,6 +530,7 @@ public final class DesktopApp extends Application {
                 ? "Mỗi lần node " + config.localNode() + " nhận sự kiện, một dòng sẽ hiện ở đây."
                 : "Thao tác của bạn và các lần S2, S3, S4 nhận sự kiện sẽ hiện ở đây.");
         log.setPrefRowCount(config.nodeMode() ? 6 : 7);
+        log.setMinHeight(70);
         log.setWrapText(true);
         log.setMaxHeight(Double.MAX_VALUE);
         VBox.setVgrow(log, Priority.ALWAYS);
@@ -594,11 +658,14 @@ public final class DesktopApp extends Application {
                 busy.set(false);
             }
             case PromotePlan.Candidate candidate -> {
-                Alert alert = new Alert(Alert.AlertType.CONFIRMATION, candidate.reason(), ButtonType.OK, ButtonType.CANCEL);
+                ButtonType confirm = new ButtonType("Promote " + candidate.node().nodeId(), ButtonBar.ButtonData.OK_DONE);
+                ButtonType cancel = new ButtonType("Hủy", ButtonBar.ButtonData.CANCEL_CLOSE);
+                Alert alert = new Alert(Alert.AlertType.CONFIRMATION, candidate.reason(), confirm, cancel);
+                alert.setTitle("Xác nhận promote");
                 alert.setHeaderText("Promote " + candidate.node().nodeId() + " lên làm primary?");
                 alert.getDialogPane().setPrefWidth(520);
                 Optional<ButtonType> answer = alert.showAndWait();
-                if (answer.isPresent() && answer.get() == ButtonType.OK) {
+                if (answer.isPresent() && answer.get() == confirm) {
                     log("Promote " + candidate.node().nodeId() + "…");
                     worker.submit(() -> finish(service.promote(candidate.node())));
                 } else {
@@ -632,6 +699,23 @@ public final class DesktopApp extends Application {
                 + (primary.isPresent() || config.nodeMode() ? "" : " — chưa xác định được primary"));
     }
 
+    /** The gRPC error of a node that did not answer, in words for the audience of a demo. */
+    static String reason(String error) {
+        if (error == null) {
+            return "";
+        }
+        if (error.startsWith("UNAVAILABLE")) {
+            return "không kết nối được: node đã tắt hoặc mất mạng";
+        }
+        if (error.startsWith("DEADLINE_EXCEEDED")) {
+            return "quá thời gian chờ trả lời";
+        }
+        if (error.startsWith("UNAUTHENTICATED")) {
+            return "bị từ chối: CLUSTER_TOKEN không khớp";
+        }
+        return error;
+    }
+
     private void renderCard(NodeStatus status, Optional<NodeStatus> primary) {
         VBox card = cards.get(status.nodeId());
         Label[] labels = cardLabels.get(status.nodeId());
@@ -640,7 +724,7 @@ public final class DesktopApp extends Application {
             card.getStyleClass().add("card-down");
             labels[0].setText("KHÔNG TRẢ LỜI");
             labels[1].setText(status.target());
-            labels[2].setText(status.error());
+            labels[2].setText(reason(status.error()));
             return;
         }
         NodeStatusReply reply = status.reply();

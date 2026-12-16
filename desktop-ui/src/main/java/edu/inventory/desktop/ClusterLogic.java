@@ -4,6 +4,7 @@ import edu.inventory.contracts.v1.NodeStatusReply;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -84,15 +85,15 @@ final class ClusterLogic {
             return new PromotePlan.Refused("Không có replica READY nào trả lời; không có node để promote.");
         }
         NodeStatus best = ready.get(0);
-        StringBuilder reason = new StringBuilder("Node có (epoch, last_applied_seq) cao nhất trong các replica READY: ")
-                .append(describe(ready));
+        StringBuilder reason = new StringBuilder(best.reply().getNodeId()
+                + " có dữ liệu mới nhất trong các replica READY (epoch rồi seq cao nhất): ").append(describe(ready));
         List<NodeStatus> leftOut = statuses.stream().filter(NodeStatus::ok).filter(s -> !ready.contains(s))
                 .filter(s -> s.reply().getEpoch() > best.reply().getEpoch()
                         || (s.reply().getEpoch() == best.reply().getEpoch()
                         && s.reply().getLastAppliedSeq() > best.reply().getLastAppliedSeq()))
                 .toList();
         if (!leftOut.isEmpty()) {
-            reason.append(". CẢNH BÁO: các sự kiện của node sau chưa được nhân bản và sẽ bị bỏ lại: ")
+            reason.append(".\n\nCẢNH BÁO: các sự kiện của node sau chưa được nhân bản và sẽ bị bỏ lại: ")
                     .append(describe(leftOut));
         }
         return new PromotePlan.Candidate(best, reason.toString());
@@ -105,6 +106,51 @@ final class ClusterLogic {
                 int index = PROMOTE_PRIORITY.indexOf(s.reply().getNodeId());
                 return index < 0 ? PROMOTE_PRIORITY.size() : index;
             });
+
+    /** Where a node card sits in the flow: column 0 (primary), 2 or 4, and its row. */
+    record Cell(int column, int row) { }
+
+    /**
+     * Places the cards so that each arrow starts at the card on its left: the primary in column 0, the nodes it
+     * feeds in column 2, a node fed by a column-2 node (S4 from S2) next to it in column 4, and nodes with no
+     * incoming stream in the free rows of column 4. {@code sources} maps a node to the node that feeds it.
+     * Without a primary the cards keep the design's layout: S1 | S2, S3 | S4.
+     */
+    static Map<String, Cell> cardLayout(List<String> nodes, String primary, Map<String, String> sources) {
+        Map<String, Cell> cells = new java.util.LinkedHashMap<>();
+        if (primary == null || primary.isEmpty() || !nodes.contains(primary)) {
+            cells.put("S1", new Cell(0, 0));
+            cells.put("S2", new Cell(2, 0));
+            cells.put("S3", new Cell(2, 1));
+            cells.put("S4", new Cell(4, 0));
+            return cells;
+        }
+        cells.put(primary, new Cell(0, 0));
+        int middle = 0;
+        for (String node : nodes) {
+            if (!node.equals(primary) && primary.equals(sources.get(node))) {
+                cells.put(node, new Cell(2, middle++));
+            }
+        }
+        java.util.Set<Integer> rightRows = new java.util.HashSet<>();
+        for (String node : nodes) {
+            Cell source = cells.get(sources.get(node));
+            if (!cells.containsKey(node) && source != null && source.column() == 2 && rightRows.add(source.row())) {
+                cells.put(node, new Cell(4, source.row()));
+            }
+        }
+        int row = 0;
+        for (String node : nodes) {
+            if (!cells.containsKey(node)) {
+                while (rightRows.contains(row)) {
+                    row++;
+                }
+                rightRows.add(row);
+                cells.put(node, new Cell(4, row));
+            }
+        }
+        return cells;
+    }
 
     static String describe(List<NodeStatus> nodes) {
         return nodes.stream()
