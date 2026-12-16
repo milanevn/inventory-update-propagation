@@ -167,6 +167,8 @@ message NodeStatusReply {
   int64 last_issued_seq = 4;
   int64 last_applied_seq = 5;
   string status = 6; // READY, QUARANTINED or RESTORING
+  int32 delay_seconds = 7; // S1->S3 delay in effect on this node (replication_policy.delay_seconds)
+  int32 batch_size = 8;    // S2->S4 batch size in effect on this node (replication_policy.batch_size)
 }
 
 message PolicyUpdateRequest {
