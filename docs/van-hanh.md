@@ -63,7 +63,7 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 
 Cửa sổ desktop (`run-ui.ps1`) đọc cùng `PEER_S1` … `PEER_S4` và `CLUSTER_TOKEN` như CLI; chế độ node chỉ dùng địa chỉ của node cục bộ.
 
-Nhật ký lan truyền trong cửa sổ desktop lấy từ file log của node, không qua gRPC: cửa sổ điều khiển theo dõi `s1.log` … `s4.log`, cửa sổ node chỉ theo dõi file của node đó. Thư mục log là `NODE_LOG_DIR` (mặc định `logs`; `run-ui.ps1` đặt thành `logs` của repo). `run-local.ps1` đã ghi log ra thư mục này; `run-node.ps1` đặt `NODE_LOG_DIR` và `LOGGING_FILE_NAME` (`logs\sN.log`) để node chạy foreground cũng ghi file. Giờ hiển thị là giờ của chính node ghi dòng log; độ chậm giữa hai node chỉ đáng tin khi cùng một máy (hoặc đồng hồ các máy được đồng bộ), vì mỗi file log mang giờ của máy chạy node.
+Nhật ký lan truyền trong cửa sổ desktop lấy từ file log của node, không qua gRPC: cửa sổ điều khiển theo dõi `s1.log` … `s4.log`, cửa sổ node chỉ theo dõi file của node đó. Thư mục log là `NODE_LOG_DIR` (mặc định `logs`; `run-ui.ps1` đặt thành `logs` của repo). `run-local.ps1` đã ghi log ra thư mục này; `run-node.ps1` đặt `NODE_LOG_DIR` và `LOGGING_FILE_NAME` (`<NODE_LOG_DIR>\sN.log`, luôn theo `-Id` của lần chạy) để node chạy foreground cũng ghi file, rồi trả hai biến về giá trị cũ khi node dừng; `run-ui.ps1` cũng trả lại các biến nó đặt khi cửa sổ đóng. Giờ hiển thị là giờ của chính node ghi dòng log; độ chậm giữa hai node chỉ đáng tin khi cùng một máy (hoặc đồng hồ các máy được đồng bộ), vì mỗi file log mang giờ của máy chạy node.
 
 CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node, và `CLUSTER_TOKEN` cho `promote`, `set-delay`, `set-batch`.
 
@@ -126,7 +126,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
    .\scripts\run-node.ps1 -Id S2 -Ui
    ```
 
-   `run-node.ps1` in lại `PEER_S1` … `PEER_S4` khi khởi động; dòng nào ghi `(default from application.yml)` là quên đặt biến. Log hiện thẳng trong console (không ghi vào `logs\sN.log`). Node đã nhận ghi và sự kiện khi console có dòng `startup check done`; còn `startup check waiting for peers` thì peer chưa lên hoặc chưa gọi được (xem bước 6). S1 khởi động sau cùng để lúc nó kiểm tra, cả ba replica đã trả lời.
+   `run-node.ps1` in lại `PEER_S1` … `PEER_S4` khi khởi động; dòng nào ghi `(default from application.yml)` là quên đặt biến. Log hiện trong console và được ghi cả vào `logs\sN.log` (thư mục là `NODE_LOG_DIR` nếu đã đặt), file mà cửa sổ `-Ui` đọc để hiện nhật ký lan truyền. Node đã nhận ghi và sự kiện khi console có dòng `startup check done`; còn `startup check waiting for peers` thì peer chưa lên hoặc chưa gọi được (xem bước 6). S1 khởi động sau cùng để lúc nó kiểm tra, cả ba replica đã trả lời.
 6. **Kiểm tra kết nối** từ một máy bất kỳ tới từng node: `Test-NetConnection <ip-s2> -Port 9102` phải có `TcpTestSucceeded : True`. Node trả lời qua `localhost` trên chính máy đó nhưng không trả lời từ máy khác thì nguyên nhân là firewall hoặc mạng chưa ở chế độ *Private*. Nhiều mạng Wi-Fi công cộng hoặc của trường chặn kết nối giữa các máy; khi đó dùng router hoặc điểm phát Wi-Fi riêng.
 7. **Kiểm tra cụm** từ máy chạy CLI, trong console đã đặt `CLUSTER_TOKEN` và `PEER_S1` … `PEER_S4` như bước 5:
 

@@ -175,6 +175,7 @@ public class ReplicationApplyService {
         }
         publisher.publishEvent(new EventsCommitted(lastSeq));
 
+        // desktop-ui (ReplicationLogParser) reads this line to show the replication; change both together.
         log.info("node_id={} APPLIED source={} epoch={} seq={}..{} applied_count={} event_id={} last_applied_seq={}",
                 properties.id(), sourceNodeId, epoch, firstSeq, lastSeq, newEvents.size(),
                 firstEventId, lastSeq);

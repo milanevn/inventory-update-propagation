@@ -26,6 +26,10 @@ $lib = Join-Path $root 'desktop-ui\target\lib'
 if (-not (Test-Path $jar) -or -not (Test-Path $lib)) {
     throw "Missing $jar or $lib. Build first: .\mvnw.cmd -B -ntp clean install"
 }
+# The variables below are for the window only; they are restored when it closes so the console is left as it was.
+# Remove-Item, not [Environment]::SetEnvironmentVariable($name, $null), which leaves '' on PowerShell 7.
+$saved = @{}
+foreach ($name in 'NODE_LOG_DIR', 'UI_MODE', 'LOCAL_NODE') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
 # Node logs the window follows to show the replication (logs\s1.log .. s4.log of run-local.ps1).
 if (-not $env:NODE_LOG_DIR) { $env:NODE_LOG_DIR = Join-Path $root 'logs' }
 if ($Node) {
@@ -33,7 +37,16 @@ if ($Node) {
     $env:LOCAL_NODE = $Node
 } else {
     $env:UI_MODE = 'cluster'
+    Remove-Item Env:LOCAL_NODE -ErrorAction SilentlyContinue
 }
 $java = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\java.exe' } else { 'java' }
-& $java -cp "$jar;$lib\*" edu.inventory.desktop.Launcher
-exit $LASTEXITCODE
+$code = 1
+try {
+    & $java -cp "$jar;$lib\*" edu.inventory.desktop.Launcher
+    $code = $LASTEXITCODE
+} finally {
+    foreach ($name in $saved.Keys) {
+        if ($saved[$name]) { Set-Item -Path "Env:$name" -Value $saved[$name] } else { Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue }
+    }
+}
+exit $code

@@ -52,10 +52,20 @@ if (-not $DbPort) { $DbPort = 5540 + $n }
 # set the same CLUSTER_TOKEN in the console of every node of a real deployment.
 if (-not $env:CLUSTER_TOKEN) { $env:CLUSTER_TOKEN = 'local_only_change_me' }
 $env:NODE_ID = $Id
-# The node also writes its log to logs\s<n>.log (Spring Boot LOGGING_FILE_NAME), the file the node window follows
-# to show the replication. A value already set in the environment wins.
-if (-not $env:NODE_LOG_DIR) { $env:NODE_LOG_DIR = Join-Path $root 'logs' }
-if (-not $env:LOGGING_FILE_NAME) { $env:LOGGING_FILE_NAME = Join-Path $env:NODE_LOG_DIR ("s{0}.log" -f $n) }
+# Sets or removes a variable of this console. Remove-Item, not [Environment]::SetEnvironmentVariable($name, $null):
+# PowerShell 7 passes $null as '' there and leaves an empty variable behind.
+function Set-ConsoleVariable([string]$name, [string]$value) {
+    if ($value) { Set-Item -Path "Env:$name" -Value $value } else { Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue }
+}
+# The node also writes its log to <NODE_LOG_DIR>\s<n>.log (Spring Boot LOGGING_FILE_NAME), the file the node window
+# follows to show the replication. NODE_LOG_DIR set in the console wins (default logs\ of the repo); the file name is
+# always this node's. Both are restored when the script ends, so a later run-node or run-local in the same console
+# does not write to this node's file.
+$savedLogDir = $env:NODE_LOG_DIR
+$savedLogFile = $env:LOGGING_FILE_NAME
+$logDir = if ($savedLogDir) { $savedLogDir } else { Join-Path $root 'logs' }
+$env:NODE_LOG_DIR = $logDir
+$env:LOGGING_FILE_NAME = Join-Path $logDir ("s{0}.log" -f $n)
 # NODE_ROLE only takes effect while the node's database is still new; afterwards the role stored in
 # node_state wins. A new PRIMARY keeps that role only if every peer is at seq 0 (safe startup).
 $env:NODE_ROLE = $Role
@@ -80,13 +90,13 @@ if ($Ui) {
         $savedPeer = [Environment]::GetEnvironmentVariable($peerVar)
         $env:UI_MODE = 'node'
         $env:LOCAL_NODE = $Id
-        [Environment]::SetEnvironmentVariable($peerVar, "localhost:$GrpcPort")
+        Set-ConsoleVariable $peerVar "localhost:$GrpcPort"
         try {
             $javaw = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin\javaw.exe' } else { 'javaw' }
             $uiProc = Start-Process -FilePath $javaw -ArgumentList @('-cp', "`"$uiJar;$uiLib\*`"", 'edu.inventory.desktop.Launcher') -PassThru
             Write-Host "Opened the window of $Id (pid $($uiProc.Id))"
         } finally {
-            [Environment]::SetEnvironmentVariable($peerVar, $savedPeer)
+            Set-ConsoleVariable $peerVar $savedPeer
             Remove-Item Env:UI_MODE, Env:LOCAL_NODE -ErrorAction SilentlyContinue
         }
     }
@@ -105,6 +115,8 @@ try {
     $code = $LASTEXITCODE
 } finally {
     if ($consoleEncoding) { [Console]::OutputEncoding = $consoleEncoding }
+    Set-ConsoleVariable 'NODE_LOG_DIR' $savedLogDir
+    Set-ConsoleVariable 'LOGGING_FILE_NAME' $savedLogFile
     if ($uiProc -and -not $uiProc.HasExited) { Stop-Process -Id $uiProc.Id -ErrorAction SilentlyContinue }
 }
 exit $code
