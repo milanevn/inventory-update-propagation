@@ -172,7 +172,8 @@ final class ClusterService {
                 Status.Code code = e.getStatus().getCode();
                 boolean retryable = code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED;
                 if (!retryable || attempt == MAX_ATTEMPTS) {
-                    return new Outcome(false, "Lỗi: " + NodeGateway.describe(e)
+                    return new Outcome(false, ClusterLogic.commandError(e.getStatus().getCode().name(),
+                            e.getStatus().getDescription())
                             + (retryable ? ". Chưa biết lệnh đã ghi hay chưa; kiểm tra tồn kho trước khi thử lại (request_id "
                             + requestId + ")." : ""));
                 }

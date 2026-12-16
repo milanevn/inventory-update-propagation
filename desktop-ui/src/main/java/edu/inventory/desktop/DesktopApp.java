@@ -785,10 +785,11 @@ public final class DesktopApp extends Application {
             case "S3" -> "chưa nhận " + lag + " sự kiện"
                     + primary.map(p -> " · S3 nhận sau " + p.reply().getDelaySeconds() + " giây").orElse("");
             case "S4" -> {
+                // The lag counts every event, also POLICY_CHANGE and EPOCH_START that ride along with a batch but
+                // do not count toward n (thiet-ke.md section 4), so it cannot tell whether a batch is full yet.
                 int batch = primary.map(p -> p.reply().getBatchSize()).orElse(0);
-                yield batch > 0 && lag >= batch ? "đang nhận lô · còn " + lag + " sự kiện"
-                        : "đang gom lô: chưa nhận " + lag + " sự kiện"
-                                + (batch > 0 ? " · gửi khi đủ " + batch : "");
+                yield "chưa nhận " + lag + " sự kiện"
+                        + (batch > 0 ? " · lô gửi khi đủ " + batch + " sự kiện nghiệp vụ" : "");
             }
             default -> "chưa nhận " + lag + " sự kiện";
         };

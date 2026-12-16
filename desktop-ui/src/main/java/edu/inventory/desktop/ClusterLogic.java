@@ -6,6 +6,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -118,6 +120,23 @@ final class ClusterLogic {
             return "";
         }
         return firstEpoch || primary.equals("S2") ? "S2" : "";
+    }
+
+    /** The server's stock-out refusal (InventoryCommandService); other errors are shown as the server sent them. */
+    private static final Pattern NOT_ENOUGH_STOCK =
+            Pattern.compile("Not enough stock for (\\S+): have (\\d+), requested (\\d+)");
+
+    /**
+     * Text for a refused command: a stock-out above the stock gets a plain sentence; anything else stays
+     * "CODE description" so no detail is lost when the server's wording changes.
+     */
+    static String commandError(String code, String description) {
+        Matcher m = description == null ? null : NOT_ENOUGH_STOCK.matcher(description);
+        if (m != null && m.find()) {
+            return "Không đủ tồn: " + m.group(1) + " còn " + m.group(2) + ", yêu cầu xuất " + m.group(3)
+                    + ". Không ghi gì.";
+        }
+        return "Lỗi: " + code + (description == null ? "" : " " + description);
     }
 
     /** Where a node card sits in the flow: column 0 (primary), 2 or 4, and its row. */

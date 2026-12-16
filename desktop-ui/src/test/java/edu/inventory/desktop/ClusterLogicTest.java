@@ -83,4 +83,17 @@ class ClusterLogicTest {
     void promoteIsRefusedWithoutAReadyReplica() {
         assertInstanceOf(PromotePlan.Refused.class, ClusterLogic.planPromote(List.of(down("S1"), down("S2"))));
     }
+
+    @Test
+    void stockOutAboveTheStockIsAPlainSentence() {
+        assertEquals("Không đủ tồn: VPP-001 còn 25, yêu cầu xuất 99999. Không ghi gì.",
+                ClusterLogic.commandError("FAILED_PRECONDITION", "Not enough stock for VPP-001: have 25, requested 99999"));
+    }
+
+    @Test
+    void otherErrorsKeepCodeAndServerText() {
+        assertEquals("Lỗi: FAILED_PRECONDITION node is not primary",
+                ClusterLogic.commandError("FAILED_PRECONDITION", "node is not primary"));
+        assertEquals("Lỗi: UNAVAILABLE", ClusterLogic.commandError("UNAVAILABLE", null));
+    }
 }
