@@ -74,7 +74,7 @@ if ($Ui) {
     $uiJar = Join-Path $root 'desktop-ui\target\desktop-ui.jar'
     $uiLib = Join-Path $root 'desktop-ui\target\lib'
     if (-not (Test-Path $uiJar) -or -not (Test-Path $uiLib)) {
-        Write-Warning "Missing $uiJar or $uiLib: starting the node without its window. Build first: .\mvnw.cmd -B -ntp clean install"
+        Write-Warning "Missing $uiJar or ${uiLib}: starting the node without its window. Build first: .\mvnw.cmd -B -ntp clean install"
     } else {
         $peerVar = "PEER_$Id"
         $savedPeer = [Environment]::GetEnvironmentVariable($peerVar)
