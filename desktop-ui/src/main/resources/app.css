@@ -1,0 +1,20 @@
+.root { -fx-font-family: "Segoe UI"; -fx-font-size: 13px; }
+.card { -fx-background-radius: 8; -fx-border-radius: 8; -fx-border-width: 1.5; -fx-background-color: #f4f4f5; -fx-border-color: #d4d4d8; }
+.edge-caption { -fx-font-size: 12px; -fx-font-weight: bold; -fx-text-fill: #3f3f46; }
+.edge-arrow { -fx-font-size: 13px; -fx-text-fill: #0284c7; }
+.card-title { -fx-font-size: 20px; -fx-font-weight: bold; }
+.card-role { -fx-font-weight: bold; }
+.card-primary { -fx-background-color: #dcfce7; -fx-border-color: #16a34a; }
+.card-replica { -fx-background-color: #e0f2fe; -fx-border-color: #0284c7; }
+.card-warn { -fx-background-color: #fef3c7; -fx-border-color: #d97706; }
+.card-down { -fx-background-color: #fee2e2; -fx-border-color: #dc2626; }
+.section { -fx-font-weight: bold; -fx-font-size: 14px; }
+.hint { -fx-text-fill: #71717a; -fx-font-size: 12px; }
+.cell-stale { -fx-background-color: #fed7aa; }
+.cell-down { -fx-background-color: #e4e4e7; -fx-text-fill: #71717a; }
+.danger { -fx-background-color: #dc2626; -fx-text-fill: white; }
+.danger:disabled { -fx-opacity: 0.5; }
+.panel { -fx-background-color: white; -fx-border-color: #d4d4d8; -fx-border-radius: 8; -fx-background-radius: 8; }
+.panel-title { -fx-font-weight: bold; -fx-font-size: 14px; }
+.primary { -fx-background-color: #0284c7; -fx-text-fill: white; }
+.primary:disabled { -fx-opacity: 0.5; }

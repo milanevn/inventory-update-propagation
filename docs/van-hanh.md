@@ -57,7 +57,13 @@ Biến môi trường của node (mặc định trong `node-server/src/main/reso
 | `DB_USER`, `DB_PASSWORD` | Tài khoản cơ sở dữ liệu | `inventory` / `local_only_change_me` (chỉ dùng cục bộ) |
 | `DB_CONNECTION_TIMEOUT_MS` | Thời gian chờ lấy kết nối | `2000` |
 | `PEER_S1` … `PEER_S4` | Địa chỉ `host:port` của các node | `localhost:9101` … `localhost:9104` |
+| `NODE_LOG_DIR` | Chỉ cho cửa sổ desktop: thư mục chứa `s1.log` … `s4.log` để đọc nhật ký lan truyền. `run-node.ps1` cũng dùng biến này để đặt file log của node | `logs` |
+| `UI_MODE`, `LOCAL_NODE` | Chỉ cho cửa sổ desktop: `UI_MODE=cluster` (mặc định) là cửa sổ điều khiển cả 4 node; `UI_MODE=node` cần `LOCAL_NODE=S1..S4` và chỉ hỏi node đó, không ghi được. `run-ui.ps1 -Node Sx` và `run-node.ps1 -Ui` đặt hai biến này, không cần đặt tay | `cluster` |
 | `CLUSTER_TOKEN` | Token dùng chung cho RPC nội bộ (thiết kế mục 5, quyết định 7). Node kiểm `authorization: Bearer <token>` trên `ApplyEvents`, `FetchEvents`, `UpdatePolicy`, `Promote`, thiếu hoặc sai thì trả `UNAUTHENTICATED`; `InventoryService` và `GetStatus` không cần token. Node gửi token khi gọi peer, CLI gửi khi gọi node. Mọi node và CLI phải dùng cùng giá trị. Biến chưa đặt thì node dùng giá trị mặc định (`application.yml`) và ghi cảnh báo `CLUSTER_TOKEN is the local default`; `run-local.ps1`, `run-node.ps1` và CLI coi biến rỗng như chưa đặt. Node chỉ từ chối khởi động khi chạy thẳng `java -jar` với token rỗng (biến rỗng hoặc `--cluster.auth.token=`), hoặc token chứa ký tự ngoài ASCII in được | `local_only_change_me` (chỉ dùng cục bộ) |
+
+Cửa sổ desktop (`run-ui.ps1`) đọc cùng `PEER_S1` … `PEER_S4` và `CLUSTER_TOKEN` như CLI; chế độ node chỉ dùng địa chỉ của node cục bộ.
+
+Nhật ký lan truyền trong cửa sổ desktop lấy từ file log của node, không qua gRPC: cửa sổ điều khiển theo dõi `s1.log` … `s4.log`, cửa sổ node chỉ theo dõi file của node đó. Thư mục log là `NODE_LOG_DIR` (mặc định `logs`; `run-ui.ps1` đặt thành `logs` của repo). `run-local.ps1` đã ghi log ra thư mục này; `run-node.ps1` đặt `NODE_LOG_DIR` và `LOGGING_FILE_NAME` (`logs\sN.log`) để node chạy foreground cũng ghi file. Giờ hiển thị là giờ của chính node ghi dòng log; độ chậm giữa hai node chỉ đáng tin khi cùng một máy (hoặc đồng hồ các máy được đồng bộ), vì mỗi file log mang giờ của máy chạy node.
 
 CLI (`cli-client.jar`) cũng đọc `PEER_S1` … `PEER_S4` để biết địa chỉ các node, và `CLUSTER_TOKEN` cho `promote`, `set-delay`, `set-batch`.
 
@@ -70,11 +76,12 @@ Integration test đọc `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_NAME`, `TEST_DB
 | Script | Chức năng |
 |---|---|
 | `doctor.ps1` | Kiểm tra môi trường; chỉ đọc |
+| `run-ui.ps1` | Mở cửa sổ desktop JavaFX (cần build trước: `.\mvnw.cmd -B -ntp clean install`, và cụm đang chạy). Không có `-Node`: cửa sổ điều khiển. Bốn thẻ S1..S4 (vai trò, epoch, seq, độ trễ so với primary) và bảng tồn kho của cả 4 node tự làm mới 1,5 giây một lần; ô cam là node chưa có số liệu giống primary. Chọn sản phẩm từ danh mục mẫu văn phòng phẩm rồi nhập, xuất kho (gửi tới primary, retry như CLI; không có nút tạo từng sản phẩm: lần nhập đầu của một sản phẩm tự gửi thêm lệnh tạo; nút "Nạp sản phẩm mẫu" tạo rồi nhập 50 cho mỗi sản phẩm của danh mục còn thiếu, qua primary, nên có đủ `seq` và lan truyền như lệnh thường), đặt `delaySeconds` S3 và `batchSize` S4, và nút Promote (chỉ chạy khi primary không còn phục vụ, có hộp thoại xác nhận). Cửa sổ không giữ trạng thái nào; không dừng hay khởi động node. Có `-Node Sx`: cửa sổ chỉ xem của node đó (một thẻ, một cột tồn kho, không có nút ghi hay Promote) |
 | `local-pg.ps1 init\|start\|stop\|status [-Node S1..S4\|TEST]` | Quản lý các PostgreSQL instance độc lập |
 | `local-pg.ps1 reset\|destroy [-Node …] [-Force]` | `reset`: xóa và tạo lại database (Flyway migrate lại khi node khởi động). `destroy`: xóa cả thư mục dữ liệu |
 | `run-local.ps1 [-Node Sx] [-NoWait] [-TimeoutSec 90] [-GrpcPort n]` | Chạy node ở nền (node đang chạy thì không chạy lại), rồi hỏi `GetStatus` (qua `cli-client.jar`) mọi node được chọn, kể cả node đã chạy sẵn, tới khi node trả `status=READY`. Node đang `RESTORING` hoặc `QUARANTINED` được in ra và script tiếp tục chờ; hết thời gian chờ mà còn node chưa `READY`, hoặc node không lên được, thì in trạng thái hoặc nguyên nhân và trả mã lỗi 1. `READY` ở đây là `status` của `GetStatus`, chưa chắc node đã nhận ghi: khi kiểm tra khởi động còn chờ peer, lệnh ghi vẫn trả `UNAVAILABLE` (xem dòng `startup check not finished` ở [mục 7](#7-lỗi-thường-gặp)). `-GrpcPort` (cần `-Node`) chạy node ở cổng gRPC khác cổng mặc định; `PEER_S1` … `PEER_S4` đặt trong console được truyền cho node và được in ra khi khởi động |
 | `stop-local.ps1 [-Node Sx]` | Dừng node. Trên Windows tương đương crash: shutdown hook không chạy |
-| `run-node.ps1 -Id Sx` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát |
+| `run-node.ps1 -Id Sx [-Ui]` | Chạy một node ở foreground (dùng khi triển khai nhiều máy); `Ctrl+C` để dừng có kiểm soát. `-Ui` mở thêm cửa sổ chỉ xem của node này (tiến trình riêng, tự đóng khi node dừng; cần `desktop-ui` đã build và máy có màn hình, thiếu jar thì node vẫn chạy kèm cảnh báo) |
 | `cluster-status.ps1 [host:port …]` | Chạy lệnh `status` của CLI (`GetStatus`); mặc định hỏi 4 node cục bộ |
 | `fault.ps1 stop-node\|start-node\|stop-db\|start-db -Node Sx` | Chèn lỗi vào cụm cục bộ: dừng node (như crash), dừng PostgreSQL của node, và bật lại. `start-node` chờ node `READY` rồi chờ tới dòng `startup check done` trong `logs\sN.log`, tức node đã nhận ghi và sự kiện |
 | `fault.ps1 cut -Node Sx -Peers Sy[,Sz] [-GrpcPort n] [-DeadPort 9199]`, `fault.ps1 heal -Node Sx` | Cắt mạng từ `Sx` tới các peer: firewall Windows không chặn được `localhost`, nên node được chạy lại với `PEER_Sy` trỏ tới cổng không có ai nghe (`-DeadPort`). Chỉ chặn chiều `Sx` gọi peer; thêm `-GrpcPort` thì node phục vụ ở cổng khác nên peer và CLI cũng không gọi được nó (cô lập hai chiều), client biết cổng mới vẫn gọi được. Node chạy lại nên làm lại kiểm tra khởi động: primary chỉ nhận ghi khi còn ít nhất một peer trả lời, và `cut`/`heal` cũng chờ `startup check done` như `start-node` (cắt primary khỏi mọi peer thì lệnh báo lỗi sau `-TimeoutSec`). Lỗi đang chèn được ghi vào `logs\sN.fault` trước khi động tới node và chỉ xóa khi `heal` thành công; `heal` chạy lại node với peer và cổng mặc định |
@@ -116,7 +123,7 @@ Mỗi máy chạy một node và một PostgreSQL. PostgreSQL chỉ lắng nghe 
    $env:PEER_S2 = '<ip-s2>:9102'
    $env:PEER_S3 = '<ip-s3>:9103'
    $env:PEER_S4 = '<ip-s4>:9104'
-   .\scripts\run-node.ps1 -Id S2
+   .\scripts\run-node.ps1 -Id S2 -Ui
    ```
 
    `run-node.ps1` in lại `PEER_S1` … `PEER_S4` khi khởi động; dòng nào ghi `(default from application.yml)` là quên đặt biến. Log hiện thẳng trong console (không ghi vào `logs\sN.log`). Node đã nhận ghi và sự kiện khi console có dòng `startup check done`; còn `startup check waiting for peers` thì peer chưa lên hoặc chưa gọi được (xem bước 6). S1 khởi động sau cùng để lúc nó kiểm tra, cả ba replica đã trả lời.

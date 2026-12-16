@@ -19,7 +19,7 @@ Client thực hiện các thao tác quản lý sản phẩm, nhập kho, xuất 
 | FR-09 | Khi primary gặp sự cố, người vận hành dùng một lệnh promote để đưa node còn hoạt động có dữ liệu mới nhất lên làm primary. Mỗi epoch chỉ có một primary và chỉ lịch sử của epoch mới nhất được giữ lại: replica từ chối sự kiện của epoch cũ; ghi mà primary cũ nhận khi bị cô lập bị loại bỏ và được liệt kê là đã mất. |
 | FR-10 | Cùng một mã nguồn chạy được 4 node trên một máy hoặc trên 4 máy vật lý. |
 
-**Ngoài phạm vi:** failover tự động, đồng thuận Raft/Paxos, nhiều node ghi, replication có sẵn của PostgreSQL, snapshot, sharding, message broker, Kubernetes, giao diện web hoặc JavaFX, TLS cho gRPC, Docker, chạy cụm trên Linux hoặc macOS.
+**Ngoài phạm vi:** failover tự động, đồng thuận Raft/Paxos, nhiều node ghi, replication có sẵn của PostgreSQL, snapshot, sharding, message broker, Kubernetes, giao diện web, TLS cho gRPC, Docker, chạy cụm trên Linux hoặc macOS.
 
 **Cách hiểu đề bài:**
 
@@ -64,6 +64,7 @@ Client CLI ──gRPC──> S1 PRIMARY ──ngay lập tức──> S2 REPLICA
 | `common-domain` | Sự kiện domain và port (`ReplicationTransport`), không phụ thuộc gRPC |
 | `node-server` | Server của S1..S4 |
 | `cli-client` | Client dòng lệnh |
+| `desktop-ui` | Cửa sổ desktop JavaFX, hai chế độ: cụm (4 node cạnh nhau, nhập/xuất kho, đổi chính sách, Promote) và node (chỉ xem một node) |
 
 Package trong `node-server` (`edu.inventory.node.*`); mỗi package tự quản lý repository JDBC của mình:
 
@@ -191,7 +192,7 @@ Nguồn chuẩn: [`inventory.proto`](../contracts/src/main/proto/inventory.proto
 | | `GetInventory`, `ListInventory` | Tồn kho một sản phẩm hoặc toàn bộ, ở mọi node, kèm `node_id`, `epoch`, `last_applied_seq` | Không |
 | `ReplicationService` | `ApplyEvents` | Gửi các sự kiện liên tục (tối đa 100; tuyến S4 là nguyên một lô) kèm epoch của bên gửi; trả `ApplyCode` và `last_applied_seq` | Có |
 | | `FetchEvents` | Lấy các sự kiện sau `after_seq`, `limit` 1..500; dùng khi replay để phục hồi | Có |
-| `NodeService` | `GetStatus` | Vai trò, epoch, tiến độ, trạng thái node | Không |
+| `NodeService` | `GetStatus` | Vai trò, epoch, tiến độ, trạng thái node, cùng `delay_seconds` và `batch_size` đang có hiệu lực trên node (chỉ để hiển thị) | Không |
 | | `UpdatePolicy` | Đổi `delaySeconds` hoặc `batchSize`; tạo `POLICY_CHANGE` | Có |
 | | `Promote` | Đưa node lên primary; nhận `expected_epoch`, trả `new_epoch`, `start_seq`, nguồn của S4 | Có |
 
@@ -314,7 +315,7 @@ Quyết định mới được bổ sung vào bảng này qua Pull Request.
 | 6 | Phiên bản chỉ khai báo trong `pom.xml` và Maven Wrapper, thư viện có trong BOM không ghi version riêng; không nâng Spring Boot, gRPC, Protobuf trong dự án; không dùng Lombok; định dạng theo `.editorconfig` | Mọi máy và CI build cùng một bộ phiên bản |
 | 7 | Xác thực RPC nội bộ bằng token dùng chung, không mTLS | Không phải quản lý chứng chỉ, không đổi `.proto`. Token truyền plaintext nên chỉ triển khai trong LAN tin cậy |
 | 8 | JVM node do script khởi động dùng `-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms64m -Xmx256m -Dlogging.charset.console=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8`; test và CI giữ mặc định | Cụm khởi động nhanh gấp khoảng hai lần; hiệu năng đỉnh thấp hơn, không ảnh hưởng ở quy mô đồ án. Đầu ra UTF-8 để tiếng Việt trong log đọc được: log đi qua Logback, Spring Boot mã hóa theo `logging.charset.console`, mặc định là bảng mã của console nếu có (Windows: bảng mã hệ thống, ví dụ `windows-1258`, nên `run-node.ps1` in sai chữ), không có console thì theo `Charset.defaultCharset()` (UTF-8 trên JDK 21, nên `logs\sN.log` của `run-local.ps1` đã là UTF-8). `stdout.encoding`, `stderr.encoding` chỉ áp dụng cho chữ in ngoài Logback (mặc định cũng là bảng mã hệ thống) |
-| 9 | Client duy nhất là CLI; không làm JavaFX, TLS. Chỉ hỗ trợ Windows: script PowerShell, PostgreSQL cài trực tiếp, không dùng Docker | Dồn sức cho các kịch bản bắt buộc; cả nhóm dùng Windows nên chỉ bảo trì một bộ script. CI vẫn build trên Linux bằng Maven Wrapper |
+| 9 | Có hai client: CLI (đường chính, các kịch bản nghiệm thu chạy bằng CLI) và cửa sổ desktop JavaFX (`desktop-ui`) để demo; không làm TLS. Chỉ hỗ trợ Windows: script PowerShell, PostgreSQL cài trực tiếp, không dùng Docker | Cửa sổ desktop cho người không quen terminal. Chế độ cụm (máy người trình bày) thấy 4 node cạnh nhau và ghi qua primary; chế độ node (`UI_MODE=node`, `LOCAL_NODE`, mở bằng `run-node.ps1 -Ui`) chỉ xem node của máy đó, không có nút ghi hay Promote, nên khi chạy 4 máy mỗi máy tự hiện dữ liệu của chính nó. Cửa sổ không có nút tạo từng sản phẩm: lần nhập kho đầu của một sản phẩm trong danh mục mẫu tự gửi thêm lệnh tạo (thành hai sự kiện, cùng tính vào lô S4); nút "Nạp sản phẩm mẫu" làm việc đó cho cả danh mục qua primary. Nhật ký lan truyền đọc từ file log của node (`NODE_LOG_DIR`), không qua gRPC. Cửa sổ chỉ gọi lại các RPC sẵn có; thay đổi duy nhất ở hợp đồng là hai trường chỉ-đọc `delay_seconds` và `batch_size` trong `NodeStatusReply` để hiển thị chính sách, không đổi schema hay hành vi node. Cả nhóm dùng Windows nên chỉ bảo trì một bộ script. CI vẫn build trên Linux bằng Maven Wrapper. Đổi lại: thêm OpenJFX (không có trong BOM Spring Boot nên ghi version riêng) và một bản sao nhỏ của logic chọn primary và chọn ứng viên promote của CLI; cửa sổ không có test giao diện tự động |
 | 10 | Tuyến lan truyền xác định khi promote và cố định trong epoch; primary thấy epoch cao hơn thì tự hạ vai trò | Mọi node biết cùng một tuyến, không đổi qua lại. Nguồn của S4 sập thì S4 phải chờ |
 | 11 | Đổi chính sách và bắt đầu epoch là sự kiện hệ thống trong operation log, không tính vào n của lô S4 | Một cơ chế nhân bản cho cả dữ liệu và cấu hình; logic chia lô phải bỏ qua sự kiện hệ thống |
 | 12 | ACK cộng dồn theo `last_applied_seq`; con trỏ trong `replication_progress` là nguồn sự thật | Mất một ACK không gây gửi lại kéo dài; ghi nhận ACK chỉ là cập nhật một dòng |
