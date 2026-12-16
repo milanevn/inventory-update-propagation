@@ -122,15 +122,15 @@ public final class DesktopApp extends Application {
         service = new ClusterService(config.nodes(), gateway);
 
         BorderPane root = new BorderPane();
-        root.setPadding(new Insets(12));
+        root.setPadding(new Insets(16));
         root.setTop(buildCards());
         if (config.nodeMode()) {
             root.setCenter(buildTable());
             root.setBottom(buildLog());
-            BorderPane.setMargin(root.getBottom(), new Insets(12, 0, 0, 0));
+            BorderPane.setMargin(root.getBottom(), new Insets(16, 0, 0, 0));
         } else {
             // Stock table and log on the left, the three action panels stacked on the right.
-            VBox left = new VBox(12, buildTable(), buildLog());
+            VBox left = new VBox(16, buildTable(), buildLog());
             VBox.setVgrow(left.getChildren().get(0), Priority.ALWAYS);
             VBox.setVgrow(left.getChildren().get(1), Priority.ALWAYS);
             HBox.setHgrow(left, Priority.ALWAYS);
@@ -143,7 +143,7 @@ public final class DesktopApp extends Application {
             right.setMinWidth(330);
             right.setPrefWidth(345);
             right.setMaxWidth(365);
-            root.setCenter(new HBox(14, left, right));
+            root.setCenter(new HBox(16, left, right));
         }
 
         // The preferred size, shrunk to the free area of the screen (a 1366x768 laptop or a 125 % scaled display).
@@ -205,14 +205,17 @@ public final class DesktopApp extends Application {
             role.getStyleClass().add("card-role");
             Label position = new Label();
             Label lag = new Label();
+            position.getStyleClass().add("card-detail");
+            lag.getStyleClass().add("card-detail");
             for (Label l : List.of(role, position, lag)) {
                 l.setWrapText(true);
                 l.setMinHeight(Region.USE_PREF_SIZE);
             }
-            VBox card = new VBox(3, title, role, position, lag);
+            VBox card = new VBox(2, title, role, position, lag);
+            VBox.setMargin(role, new Insets(0, 0, 4, 0));
             card.setAlignment(Pos.CENTER_LEFT);
             card.getStyleClass().addAll("card", "card-unknown");
-            card.setPadding(new Insets(10));
+            card.setPadding(new Insets(12, 16, 12, 16));
             card.setMaxWidth(Double.MAX_VALUE);
             card.setMaxHeight(Double.MAX_VALUE);
             cards.put(id, card);
@@ -223,22 +226,22 @@ public final class DesktopApp extends Application {
         if (made.keySet().containsAll(List.of("S1", "S2", "S3", "S4"))) {
             area = flowLayout(made);
         } else {
-            HBox box = new HBox(10);
+            HBox box = new HBox(12);
             made.values().forEach(card -> {
                 HBox.setHgrow(card, Priority.ALWAYS);
                 box.getChildren().add(card);
             });
             area = box;
         }
-        BorderPane.setMargin(area, new Insets(0, 0, 10, 0));
+        BorderPane.setMargin(area, new Insets(0, 0, 16, 0));
         return area;
     }
 
     /** S1 on the left, S2 and S3 in the middle, S4 on the right; a caption cell for each incoming stream. */
     private GridPane flowLayout(Map<String, VBox> made) {
         GridPane grid = new GridPane();
-        grid.setHgap(6);
-        grid.setVgap(10);
+        grid.setHgap(8);
+        grid.setVgap(12);
         // Never shorter than the cards need (three rows after a promote): the table and the log shrink instead.
         grid.setMinHeight(Region.USE_PREF_SIZE);
         // Card, caption, card, caption, card: the five columns fill the whole width.
@@ -294,8 +297,18 @@ public final class DesktopApp extends Application {
         caption.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
         Label arrow = new Label();
         arrow.getStyleClass().add("edge-arrow");
+        // Shaft drawn as a 3px bar (box-drawing glyphs render hairline thin); the label text is the arrow head.
+        Region shaft = new Region();
+        shaft.getStyleClass().add("edge-shaft");
+        shaft.setPrefSize(72, 3);
+        shaft.setMaxHeight(3);
+        shaft.visibleProperty().bind(arrow.textProperty().isNotEmpty());
+        arrow.setGraphic(shaft);
+        arrow.setGraphicTextGap(-2);
         edgeLabels.put(target, new Label[] {caption, arrow});
-        VBox box = new VBox(2, caption, arrow);
+        // No pill frame while there is no stream to show (no primary yet).
+        caption.visibleProperty().bind(caption.textProperty().isNotEmpty());
+        VBox box = new VBox(4, caption, arrow);
         box.setAlignment(Pos.CENTER);
         return box;
     }
@@ -341,7 +354,7 @@ public final class DesktopApp extends Application {
     private void setEdge(String target, String caption) {
         Label[] labels = edgeLabels.get(target);
         labels[0].setText(caption);
-        labels[1].setText(caption.isEmpty() ? "" : "──────▶");
+        labels[1].setText(caption.isEmpty() ? "" : "▶");
     }
 
     private VBox buildTable() {
@@ -378,7 +391,7 @@ public final class DesktopApp extends Application {
         hint.setMinWidth(0);
         HBox.setHgrow(hint, Priority.SOMETIMES);
         updated.setMinWidth(Region.USE_PREF_SIZE);
-        VBox box = new VBox(6, heading, table, new HBox(16, hint, gap, updated));
+        VBox box = new VBox(8, heading, table, new HBox(16, hint, gap, updated));
         VBox.setVgrow(table, Priority.ALWAYS);
         return box;
     }
@@ -392,11 +405,16 @@ public final class DesktopApp extends Application {
 
     private TableColumn<Row, Row> quantityColumn(String nodeId) {
         TableColumn<Row, Row> column = new TableColumn<>(nodeId);
+        column.getStyleClass().add("num-col"); // right-aligned header over right-aligned numbers
         column.setMinWidth(64);
         column.setPrefWidth(80);
         column.setMaxWidth(110);
         column.setCellValueFactory(cell -> new SimpleObjectProperty<>(cell.getValue()));
         column.setCellFactory(c -> new TableCell<>() {
+            {
+                getStyleClass().add("num-col");
+            }
+
             @Override
             protected void updateItem(Row row, boolean empty) {
                 super.updateItem(row, empty);
@@ -456,6 +474,7 @@ public final class DesktopApp extends Application {
         promote.getStyleClass().add("danger");
         for (Button b : List.of(in, out, seed, setDelay, setBatch, promote)) {
             b.setMaxWidth(Double.MAX_VALUE);
+            b.setMinWidth(Region.USE_PREF_SIZE); // never cut a label to "…"
             b.disableProperty().bind(busy);
         }
         in.setOnAction(e -> stock(true));
@@ -494,7 +513,7 @@ public final class DesktopApp extends Application {
         promoteHint.getStyleClass().add("hint");
         promoteHint.setWrapText(true);
 
-        VBox panels = new VBox(10,
+        VBox panels = new VBox(12,
                 panel("Nhập / xuất kho", stockGrid),
                 panel("Chính sách nhân bản", policyGrid),
                 panel("Sự cố", promote, promoteHint));
@@ -517,10 +536,10 @@ public final class DesktopApp extends Application {
     private static VBox panel(String title, javafx.scene.Node... content) {
         Label heading = new Label(title);
         heading.getStyleClass().add("panel-title");
-        VBox box = new VBox(10, heading);
+        VBox box = new VBox(12, heading);
         box.getChildren().addAll(content);
         box.getStyleClass().add("panel");
-        box.setPadding(new Insets(12));
+        box.setPadding(new Insets(16));
         return box;
     }
 
@@ -537,7 +556,7 @@ public final class DesktopApp extends Application {
         Label heading = new Label(config.nodeMode() ? "Nhật ký của node " + config.localNode()
                 : "Nhật ký thao tác và lan truyền");
         heading.getStyleClass().add("section");
-        VBox box = new VBox(4, heading, log);
+        VBox box = new VBox(8, heading, log);
         return box;
     }
 
