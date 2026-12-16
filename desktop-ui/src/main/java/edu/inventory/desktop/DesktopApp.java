@@ -513,10 +513,12 @@ public final class DesktopApp extends Application {
         promoteHint.getStyleClass().add("hint");
         promoteHint.setWrapText(true);
 
-        VBox panels = new VBox(12,
+        // "Sự cố" right under the stock panel: Promote stays visible without scrolling at the default size and
+        // on a 1366x768 laptop; the policy panel, used less during a failure demo, goes last.
+        VBox panels = new VBox(10,
                 panel("Nhập / xuất kho", stockGrid),
-                panel("Chính sách nhân bản", policyGrid),
-                panel("Sự cố", promote, promoteHint));
+                panel("Sự cố", promote, promoteHint),
+                panel("Chính sách nhân bản", policyGrid));
         panels.setAlignment(Pos.TOP_LEFT);
         return panels;
     }
@@ -536,10 +538,10 @@ public final class DesktopApp extends Application {
     private static VBox panel(String title, javafx.scene.Node... content) {
         Label heading = new Label(title);
         heading.getStyleClass().add("panel-title");
-        VBox box = new VBox(12, heading);
+        VBox box = new VBox(10, heading);
         box.getChildren().addAll(content);
         box.getStyleClass().add("panel");
-        box.setPadding(new Insets(16));
+        box.setPadding(new Insets(14));
         return box;
     }
 
