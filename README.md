@@ -104,6 +104,7 @@ Integration test chạy trên PostgreSQL thật ở instance TEST (cổng 5549);
 | `common-domain/` | Sự kiện domain và port, không phụ thuộc gRPC |
 | `node-server/` | Server dùng chung cho S1..S4: gRPC, nghiệp vụ, replication, phục hồi, migration Flyway |
 | `cli-client/` | Client dòng lệnh |
+| `desktop-ui/` | Cửa sổ desktop JavaFX cho demo (xem [vận hành](docs/van-hanh.md#4-script)) |
 | `scripts/` | Script quản lý PostgreSQL, chạy và dừng node, kiểm tra môi trường |
 
 ## Tài liệu

@@ -14,6 +14,14 @@ public class PolicyConfigurationRepository {
         this.jdbc = jdbc;
     }
 
+    /** The two policy values this node currently has; read-only, for GetStatus. */
+    public record Values(int delaySeconds, int batchSize) {}
+
+    public Values currentValues() {
+        return jdbc.queryForObject("SELECT delay_seconds, batch_size FROM replication_policy WHERE singleton = TRUE",
+                (rs, row) -> new Values(rs.getInt(1), rs.getInt(2)));
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public long currentVersion() {
         Long version = jdbc.queryForObject(

@@ -23,6 +23,7 @@ Hệ thống quản lý kho phân tán gồm 4 node S1..S4, replication tự xâ
 | `common-domain/` | Sự kiện domain và port (`ReplicationTransport`), không phụ thuộc gRPC |
 | `node-server/` | Server của S1..S4; package `config`, `grpc`, `core`, `inventory`, `replication`, `policy`, `recovery`; migration Flyway trong `src/main/resources/db/migration` |
 | `cli-client/` | Client dòng lệnh |
+| `desktop-ui/` | Cửa sổ desktop JavaFX cho demo (chế độ cụm và chế độ một node); chỉ gọi RPC sẵn có |
 | `scripts/` | Quản lý PostgreSQL cục bộ, chạy và dừng node, kiểm tra môi trường |
 
 ## Quy tắc bắt buộc

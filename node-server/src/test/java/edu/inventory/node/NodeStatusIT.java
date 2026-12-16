@@ -3,6 +3,8 @@ package edu.inventory.node;
 import edu.inventory.contracts.v1.NodeServiceGrpc;
 import edu.inventory.contracts.v1.NodeStatusReply;
 import edu.inventory.contracts.v1.NodeStatusRequest;
+import edu.inventory.contracts.v1.PolicyType;
+import edu.inventory.contracts.v1.PolicyUpdateRequest;
 import edu.inventory.node.support.AbstractNodeIT;
 import edu.inventory.node.support.TestChannels;
 import io.grpc.ManagedChannel;
@@ -15,6 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,6 +110,46 @@ class NodeStatusIT extends AbstractNodeIT {
         assertEquals("S1", reply.getNodeId());
         assertEquals("", reply.getRole());
         assertEquals("READY", reply.getStatus());
+    }
+
+    /** GetStatus reports the policy stored on the node: the defaults, then the values of an accepted UpdatePolicy. */
+    @Test void getStatusReportsThePolicyInEffect() throws InterruptedException {
+        jdbc.update("UPDATE replication_policy SET delay_seconds = 5, batch_size = 3, config_version = 1");
+        Map<String, Object> before = jdbc.queryForMap(
+                "SELECT last_issued_seq, last_applied_seq FROM node_state WHERE singleton = TRUE");
+        long seqBefore = ((Number) before.get("last_issued_seq")).longValue();
+        List<UUID> requestIds = List.of(UUID.randomUUID(), UUID.randomUUID());
+        try {
+            NodeStatusReply defaults = getStatus();
+            assertEquals(5, defaults.getDelaySeconds());
+            assertEquals(3, defaults.getBatchSize());
+
+            ManagedChannel channel = TestChannels.local(grpcPort());
+            try {
+                var client = NodeServiceGrpc.newBlockingStub(channel).withDeadlineAfter(5, TimeUnit.SECONDS);
+                assertTrue(client.updatePolicy(PolicyUpdateRequest.newBuilder().setPolicyType(PolicyType.DELAY_SECONDS)
+                        .setNewValue(12).setAdminRequestId(requestIds.get(0).toString()).build()).getAccepted());
+                assertTrue(client.updatePolicy(PolicyUpdateRequest.newBuilder().setPolicyType(PolicyType.BATCH_SIZE)
+                        .setNewValue(4).setAdminRequestId(requestIds.get(1).toString()).build()).getAccepted());
+            } finally {
+                channel.shutdownNow().awaitTermination(3, TimeUnit.SECONDS);
+            }
+
+            NodeStatusReply updated = getStatus();
+            assertEquals(12, updated.getDelaySeconds());
+            assertEquals(4, updated.getBatchSize());
+        } finally {
+            // Shared TEST database: put back the defaults and the node's position, drop what the two updates wrote.
+            // processed_requests first: it references the operation_log rows of the two updates.
+            for (UUID id : requestIds) {
+                jdbc.update("DELETE FROM processed_requests WHERE request_id = ?", id);
+            }
+            jdbc.update("DELETE FROM operation_log WHERE seq > ?", seqBefore);
+            jdbc.update("DELETE FROM replication_progress");
+            jdbc.update("UPDATE replication_policy SET delay_seconds = 5, batch_size = 3, config_version = 1");
+            jdbc.update("UPDATE node_state SET last_issued_seq = ?, last_applied_seq = ? WHERE singleton = TRUE",
+                    before.get("last_issued_seq"), before.get("last_applied_seq"));
+        }
     }
 
     private NodeStatusReply getStatus() throws InterruptedException {

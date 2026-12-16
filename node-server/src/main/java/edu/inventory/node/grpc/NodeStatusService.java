@@ -13,6 +13,7 @@ import edu.inventory.node.core.NodeStateRepository;
 import edu.inventory.node.core.NodeUnavailableException;
 import edu.inventory.node.core.PolicyParameter;
 import edu.inventory.node.core.RequestId;
+import edu.inventory.node.policy.PolicyConfigurationRepository;
 import edu.inventory.node.policy.PolicyUpdateService;
 import edu.inventory.node.recovery.PromoteService;
 import edu.inventory.node.recovery.PromoteService.PromotePreconditionException;
@@ -37,9 +38,12 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
     private final NodeStateRepository nodeState;
     private final PolicyUpdateService policyUpdates;
     private final PromoteService promoteService;
+    private final PolicyConfigurationRepository policyConfiguration;
 
     public NodeStatusService(NodeProperties properties, NodeStateRepository nodeState,
-                             PolicyUpdateService policyUpdates, PromoteService promoteService) {
+                             PolicyUpdateService policyUpdates, PromoteService promoteService,
+                             PolicyConfigurationRepository policyConfiguration) {
+        this.policyConfiguration = policyConfiguration;
         this.properties = properties;
         this.nodeState = nodeState;
         this.policyUpdates = policyUpdates;
@@ -49,8 +53,10 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
     @Override
     public void getStatus(NodeStatusRequest request, StreamObserver<NodeStatusReply> responseObserver) {
         NodeState state;
+        PolicyConfigurationRepository.Values policy;
         try {
             state = nodeState.read();
+            policy = policyConfiguration.currentValues();
         } catch (Exception error) {
             log.warn("GetStatus failed: node database is unavailable ({})", error.getMessage());
             responseObserver.onError(Status.UNAVAILABLE.withDescription("node database is unavailable").asRuntimeException());
@@ -64,6 +70,8 @@ public class NodeStatusService extends NodeServiceGrpc.NodeServiceImplBase {
                 .setLastIssuedSeq(state.lastIssuedSeq())
                 .setLastAppliedSeq(state.lastAppliedSeq())
                 .setStatus(state.status())
+                .setDelaySeconds(policy.delaySeconds())
+                .setBatchSize(policy.batchSize())
                 .build());
         responseObserver.onCompleted();
     }

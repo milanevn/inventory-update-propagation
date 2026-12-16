@@ -272,6 +272,7 @@ public class ReplicationSender {
                 if (ackedSeq > cursor) {
                     progressRepository.advanceAck(destination, ackedSeq);
                     advancedAny = true;
+                    // desktop-ui (ReplicationLogParser) reads this line to show the replication; change both together.
                     log.info("node_id={} acked destination={} code={} epoch={} seq={}..{} event_id={} "
                                     + "request_id={} retry_count=0 last_acked_seq={}",
                             nodeProperties.id(), destination, receipt.code(), state.epoch(), firstSeq, maxSentSeq,

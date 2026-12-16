@@ -1,0 +1,191 @@
+/*
+ * Light theme for the demo window, tuned for a projector: 14px body text, one slate neutral scale, one blue accent.
+ * Node states differ by colour AND by shape so they read for red-green colour blindness too:
+ * primary = blue with a thick left bar, replica = white with a slate bar, warn = amber, down = red with a dashed frame.
+ * Spacing follows a 4/8px grid.
+ */
+.root {
+    -fx-font-family: "Segoe UI";
+    -fx-font-size: 14px;
+    -c-bg: #eef2f6;
+    -c-surface: #ffffff;
+    -c-border: #dde3ea;
+    -c-border-strong: #c3ccd7;
+    -c-text: #1e293b;
+    -c-muted: #64748b;
+    -c-accent: #2563eb;
+    -c-accent-dark: #1d4ed8;
+    -c-accent-soft: #e8f0fe;
+    -c-danger: #c62828;
+    -c-danger-dark: #a51f1f;
+    -fx-background-color: -c-bg;
+    -fx-text-fill: -c-text;
+    -fx-accent: -c-accent;
+    -fx-focus-color: -c-accent;
+    -fx-faint-focus-color: #2563eb22;
+}
+.label { -fx-text-fill: -c-text; }
+
+/* ---- node cards -------------------------------------------------------------------------------------------- */
+.card {
+    -fx-background-color: -c-surface;
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-border-width: 1 1 1 6;
+    -fx-border-color: -c-border -c-border -c-border #94a3b8;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.08), 10, 0, 0, 2);
+}
+.card-title { -fx-font-size: 22px; -fx-font-weight: bold; -fx-text-fill: #0f172a; }
+.card-role { -fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #475569; }
+.card-detail { -fx-font-size: 13px; -fx-text-fill: #475569; }
+
+.card-primary {
+    -fx-background-color: #eef4ff;
+    -fx-border-color: #b9cdfb #b9cdfb #b9cdfb -c-accent;
+}
+.card-primary .card-role { -fx-text-fill: -c-accent-dark; }
+
+.card-replica { -fx-border-color: -c-border -c-border -c-border #64748b; }
+.card-replica .card-role { -fx-text-fill: #334155; }
+
+.card-warn {
+    -fx-background-color: #fff8e6;
+    -fx-border-color: #f3d58a #f3d58a #f3d58a #d97706;
+}
+.card-warn .card-role { -fx-text-fill: #92400e; }
+
+.card-down {
+    -fx-background-color: #fdf0f0;
+    -fx-border-color: -c-danger;
+    -fx-border-width: 2;
+    -fx-border-style: segments(7, 5);
+    -fx-effect: null;
+}
+.card-down .card-title, .card-down .card-role { -fx-text-fill: -c-danger-dark; }
+.card-down .card-detail { -fx-text-fill: #7f1d1d; }
+
+.card-unknown { -fx-background-color: #f8fafc; }
+.card-unknown .card-role { -fx-text-fill: -c-muted; }
+
+/* ---- replication streams between the cards ---------------------------------------------------------------- */
+.edge-caption {
+    -fx-font-size: 13px;
+    -fx-font-weight: bold;
+    -fx-text-fill: #1e3a8a;
+    -fx-background-color: #ffffff;
+    -fx-background-radius: 12;
+    -fx-border-color: #c7d7fb;
+    -fx-border-radius: 12;
+    -fx-padding: 3 10 3 10;
+}
+.edge-arrow { -fx-font-size: 16px; -fx-text-fill: -c-accent; }
+.edge-shaft { -fx-background-color: -c-accent; -fx-background-radius: 2; }
+
+/* ---- headings and hints ------------------------------------------------------------------------------------ */
+.section { -fx-font-weight: bold; -fx-font-size: 16px; -fx-text-fill: #0f172a; }
+.hint { -fx-text-fill: -c-muted; -fx-font-size: 13px; }
+
+/* ---- panels on the right ------------------------------------------------------------------------------------ */
+.panel {
+    -fx-background-color: -c-surface;
+    -fx-background-radius: 10;
+    -fx-border-color: -c-border;
+    -fx-border-radius: 10;
+    -fx-effect: dropshadow(gaussian, rgba(15, 23, 42, 0.06), 8, 0, 0, 1);
+}
+.panel-title { -fx-font-weight: bold; -fx-font-size: 15px; -fx-text-fill: #0f172a; }
+
+/* ---- buttons ------------------------------------------------------------------------------------------------ */
+.button {
+    -fx-background-color: -c-surface;
+    -fx-background-radius: 6;
+    -fx-border-color: -c-border-strong;
+    -fx-border-radius: 6;
+    -fx-text-fill: -c-text;
+    -fx-padding: 6 14 6 14;
+    -fx-cursor: hand;
+}
+.button:hover { -fx-background-color: #f1f5f9; -fx-border-color: #94a3b8; }
+.button:pressed { -fx-background-color: #e2e8f0; }
+.button:focused { -fx-border-color: -c-accent; -fx-border-width: 1.5; }
+.button:disabled { -fx-opacity: 0.45; }
+
+.button.primary { -fx-background-color: -c-accent; -fx-border-color: -c-accent; -fx-text-fill: white; -fx-font-weight: bold; }
+.button.primary:hover { -fx-background-color: -c-accent-dark; -fx-border-color: -c-accent-dark; }
+.button.primary:pressed { -fx-background-color: #1e40af; }
+.button.primary:focused { -fx-border-color: #1e3a8a; }
+
+.button.danger { -fx-background-color: -c-danger; -fx-border-color: -c-danger; -fx-text-fill: white; -fx-font-weight: bold; }
+.button.danger:hover { -fx-background-color: -c-danger-dark; -fx-border-color: -c-danger-dark; }
+.button.danger:pressed { -fx-background-color: #861a1a; }
+.button.danger:focused { -fx-border-color: #5f1212; }
+
+/* ---- inputs ------------------------------------------------------------------------------------------------- */
+.text-field, .text-area, .combo-box, .spinner {
+    -fx-background-color: -c-surface;
+    -fx-background-radius: 6;
+    -fx-border-color: -c-border-strong;
+    -fx-border-radius: 6;
+}
+.text-field:focused, .combo-box:focused, .spinner:focused, .text-area:focused {
+    -fx-border-color: -c-accent;
+    -fx-border-width: 1.5;
+}
+.spinner .text-field, .combo-box .text-field { -fx-border-color: transparent; -fx-border-width: 0; -fx-background-color: transparent; }
+.combo-box .arrow-button, .spinner .increment-arrow-button, .spinner .decrement-arrow-button {
+    -fx-background-color: transparent;
+}
+.combo-box .arrow, .spinner .increment-arrow, .spinner .decrement-arrow { -fx-background-color: -c-muted; }
+.combo-box-popup .list-view { -fx-background-color: -c-surface; -fx-border-color: -c-border-strong; }
+.combo-box-popup .list-cell:filled:hover { -fx-background-color: -c-accent-soft; -fx-text-fill: -c-text; }
+
+/* The log: monospaced so times and seq numbers line up. */
+.text-area { -fx-font-family: "Consolas"; -fx-font-size: 13px; }
+.text-area .content { -fx-background-color: -c-surface; -fx-background-radius: 6; -fx-padding: 6 8 6 8; }
+.text-area .scroll-pane { -fx-background-color: transparent; }
+
+/* ---- stock table -------------------------------------------------------------------------------------------- */
+.table-view {
+    -fx-background-color: -c-surface;
+    -fx-background-radius: 8;
+    -fx-border-color: -c-border;
+    -fx-border-radius: 8;
+    -fx-padding: 1;
+    -fx-fixed-cell-size: 32;
+    -fx-table-cell-border-color: transparent;
+}
+.table-view:focused { -fx-background-color: -c-surface; -fx-border-color: -c-border-strong; }
+.table-view .column-header-background { -fx-background-color: #f6f8fb; -fx-background-radius: 8 8 0 0; }
+.table-view .column-header, .table-view .filler {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent transparent -c-border transparent;
+    -fx-size: 34;
+}
+.table-view .column-header .label { -fx-font-weight: bold; -fx-font-size: 13px; -fx-text-fill: #475569; -fx-alignment: center-left; -fx-padding: 0 8 0 8; }
+.table-view .column-header.num-col .label { -fx-alignment: center-right; }
+.table-view .placeholder .label { -fx-text-fill: -c-muted; }
+
+.table-row-cell { -fx-background-color: -c-surface; -fx-text-fill: -c-text; -fx-border-color: transparent transparent #eef1f5 transparent; }
+.table-row-cell:odd { -fx-background-color: #f8fafc; }
+.table-row-cell:empty { -fx-background-color: transparent; -fx-border-color: transparent; }
+.table-row-cell:hover:filled { -fx-background-color: #f1f5fb; }
+.table-row-cell:selected, .table-view:focused .table-row-cell:selected { -fx-background-color: #dbe7fd; }
+.table-row-cell:selected .table-cell, .table-view:focused .table-row-cell:selected .table-cell { -fx-text-fill: #0f172a; }
+.table-cell { -fx-padding: 0 8 0 8; -fx-text-fill: -c-text; -fx-border-color: transparent; -fx-alignment: center-left; }
+.table-cell.num-col { -fx-alignment: center-right; }
+
+/* Stale: differs from the primary (waiting for replication). Down: node did not answer. Shape cue: bold vs italic. */
+.cell-stale, .table-row-cell:selected .cell-stale { -fx-background-color: #fdd9b5; -fx-text-fill: #7c2d12; -fx-font-weight: bold; }
+.cell-down, .table-row-cell:selected .cell-down { -fx-background-color: #e5e7eb; -fx-text-fill: #6b7280; -fx-font-style: italic; }
+
+/* ---- scrolling ---------------------------------------------------------------------------------------------- */
+/* Scroll pane around the action panels: no frame, same background as the window. */
+.plain-scroll, .plain-scroll > .viewport { -fx-background-color: transparent; -fx-background-insets: 0; -fx-padding: 0; }
+
+.scroll-bar { -fx-background-color: transparent; }
+.scroll-bar .thumb { -fx-background-color: #c3ccd7; -fx-background-radius: 6; -fx-background-insets: 2; }
+.scroll-bar .thumb:hover { -fx-background-color: #94a3b8; }
+.scroll-bar .increment-button, .scroll-bar .decrement-button { -fx-padding: 0; -fx-background-color: transparent; }
+.scroll-bar .increment-arrow, .scroll-bar .decrement-arrow { -fx-shape: " "; -fx-padding: 0; }
+.scroll-bar:vertical { -fx-pref-width: 10; }
+.scroll-bar:horizontal { -fx-pref-height: 10; }
