@@ -160,7 +160,7 @@ public final class DesktopApp extends Application {
                 lines.addAll(feed.poll());
             }
             if (!lines.isEmpty()) {
-                Platform.runLater(() -> lines.forEach(line -> log.appendText(line + System.lineSeparator())));
+                Platform.runLater(() -> lines.forEach(this::appendLog));
             }
         } catch (RuntimeException e) {
             // A malformed log must never stop the window; the next poll starts again.
@@ -224,12 +224,12 @@ public final class DesktopApp extends Application {
         GridPane grid = new GridPane();
         grid.setHgap(6);
         grid.setVgap(10);
-        double[] widths = {24, 0, 24, 0, 24}; // cards share the width; caption columns size to their text
-        for (double w : widths) {
+        // Card, caption, card, caption, card: the five columns fill the whole width.
+        double[] widths = {24, 14, 24, 14, 24};
+        for (int i = 0; i < widths.length; i++) {
             ColumnConstraints c = new ColumnConstraints();
-            if (w > 0) {
-                c.setPercentWidth(w);
-            } else {
+            c.setPercentWidth(widths[i]);
+            if (i % 2 == 1) {
                 c.setMinWidth(92);
                 c.setHalignment(javafx.geometry.HPos.CENTER);
             }
@@ -286,14 +286,18 @@ public final class DesktopApp extends Application {
     }
 
     private VBox buildTable() {
-        table.getColumns().add(text("Mã", 90, Row::code));
-        table.getColumns().add(text("Tên", 200, Row::name));
+        TableColumn<Row, String> codeColumn = text("Mã", 190, Row::code);
+        codeColumn.setMinWidth(110);
+        TableColumn<Row, String> nameColumn = text("Tên", 220, Row::name);
+        nameColumn.setMinWidth(120);
+        table.getColumns().add(codeColumn);
+        table.getColumns().add(nameColumn);
         for (String id : service.nodes().keySet()) {
             table.getColumns().add(quantityColumn(id));
         }
         table.setPrefHeight(230);
         table.setMinHeight(150);
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         table.setPlaceholder(new Label(config.nodeMode() ? "Node này chưa có sản phẩm nào."
                 : "Chưa có sản phẩm. Chọn mã sản phẩm rồi bấm Nhập kho."));
         table.getSelectionModel().selectedItemProperty().addListener((obs, old, row) -> {
@@ -325,7 +329,9 @@ public final class DesktopApp extends Application {
 
     private TableColumn<Row, Row> quantityColumn(String nodeId) {
         TableColumn<Row, Row> column = new TableColumn<>(nodeId);
+        column.setMinWidth(64);
         column.setPrefWidth(80);
+        column.setMaxWidth(110);
         column.setCellValueFactory(cell -> new SimpleObjectProperty<>(cell.getValue()));
         column.setCellFactory(c -> new TableCell<>() {
             @Override
@@ -368,6 +374,7 @@ public final class DesktopApp extends Application {
             }
         });
         productName.getStyleClass().add("hint");
+        productName.setText(nameOf(""));
         codeBox.getEditor().textProperty().addListener((obs, old, text) -> productName.setText(nameOf(text)));
         quantitySpinner.setEditable(true);
         delaySpinner.setEditable(true);
@@ -456,6 +463,9 @@ public final class DesktopApp extends Application {
 
     private VBox buildLog() {
         log.setEditable(false);
+        log.setPromptText(config.nodeMode()
+                ? "Mỗi lần node " + config.localNode() + " nhận sự kiện, một dòng sẽ hiện ở đây."
+                : "Thao tác của bạn và các lần S2, S3, S4 nhận sự kiện sẽ hiện ở đây.");
         log.setPrefRowCount(config.nodeMode() ? 6 : 7);
         log.setWrapText(true);
         log.setMaxHeight(Double.MAX_VALUE);
@@ -474,7 +484,7 @@ public final class DesktopApp extends Application {
         String code = text == null ? "" : text.trim();
         return rows.stream().filter(r -> r.code().equals(code) && !r.name().isEmpty()).map(Row::name).findFirst()
                 .or(() -> ProductCatalog.find(code).map(ProductCatalog.Product::name))
-                .orElse(code.isEmpty() ? "" : "Mã chưa có trong danh mục");
+                .orElse(code.isEmpty() ? "—" : "Mã chưa có trong danh mục");
     }
 
     private void stock(boolean in) {
@@ -514,17 +524,24 @@ public final class DesktopApp extends Application {
             return;
         }
         run("Nạp " + missing.size() + " sản phẩm mẫu, mỗi loại " + SEED_QUANTITY, () -> {
+            int loaded = 0;
             for (ProductCatalog.Product p : missing) {
                 Outcome created = service.createProduct(p.code(), p.name(), p.unit());
                 if (!created.ok()) {
                     return new Outcome(false, "Tạo " + p.code() + " thất bại: " + created.message());
                 }
+                if (created.alreadyExisted()) {
+                    continue; // created elsewhere since the last refresh: it is not a missing product any more
+                }
                 Outcome stocked = service.stock(true, p.code(), SEED_QUANTITY);
                 if (!stocked.ok()) {
                     return new Outcome(false, "Nhập " + p.code() + " thất bại: " + stocked.message());
                 }
+                loaded++;
             }
-            return new Outcome(true, "Đã nạp " + missing.size() + " sản phẩm mẫu (" + missing.size() * 2 + " sự kiện).");
+            int skipped = missing.size() - loaded;
+            return new Outcome(true, "Đã nạp " + loaded + " sản phẩm mẫu (" + loaded * 2 + " sự kiện)"
+                    + (skipped == 0 ? "." : "; " + skipped + " sản phẩm đã có sẵn nên bỏ qua."));
         });
     }
 
@@ -707,6 +724,15 @@ public final class DesktopApp extends Application {
     }
 
     private void log(String message) {
-        log.appendText(LocalTime.now().format(TIME) + "  " + message + System.lineSeparator());
+        appendLog(LocalTime.now().format(TIME) + "  " + message);
+    }
+
+    /** Appends one line on the JavaFX thread and drops the oldest lines past {@link LogText#MAX_CHARS}. */
+    private void appendLog(String line) {
+        log.appendText(line + System.lineSeparator());
+        int drop = LogText.excess(log.getText(), LogText.MAX_CHARS);
+        if (drop > 0) {
+            log.deleteText(0, drop);
+        }
     }
 }

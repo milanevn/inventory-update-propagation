@@ -38,8 +38,15 @@ final class ClusterService {
 
     record Snapshot(List<NodeStatus> statuses, Map<String, NodeInventory> inventories) { }
 
-    /** Text for the log and whether the operation succeeded. */
-    record Outcome(boolean ok, String message) { }
+    /**
+     * Text for the log and whether the operation succeeded. {@code alreadyExisted}: a create found the product
+     * already there (made by the CLI or another window since the last refresh), which counts as success.
+     */
+    record Outcome(boolean ok, String message, boolean alreadyExisted) {
+        Outcome(boolean ok, String message) {
+            this(ok, message, false);
+        }
+    }
 
     private final Map<String, String> nodes;
     private final NodeGateway gateway;
@@ -98,9 +105,21 @@ final class ClusterService {
 
     // ---- writes on the primary ------------------------------------------------------------------------------
 
+    /** Creates the product; {@code ALREADY_EXISTS} is a success with {@link Outcome#alreadyExisted()} set. */
     Outcome createProduct(String code, String name, String unit) throws InterruptedException {
-        return execute(CommandRequest.newBuilder().setOperation(OperationType.CREATE_PRODUCT)
-                .setProductCode(code).setProductName(name).setUnit(unit));
+        String id = UUID.randomUUID().toString();
+        CommandRequest command = CommandRequest.newBuilder().setOperation(OperationType.CREATE_PRODUCT)
+                .setProductCode(code).setProductName(name).setUnit(unit).setRequestId(id).build();
+        return writeToPrimary(id, target -> {
+            try {
+                return new Outcome(true, committed(target, gateway.execute(target, command)));
+            } catch (StatusRuntimeException e) {
+                if (e.getStatus().getCode() == Status.Code.ALREADY_EXISTS) {
+                    return new Outcome(true, "Sản phẩm " + code + " đã có trong cụm, bỏ qua bước tạo.", true);
+                }
+                throw e;
+            }
+        });
     }
 
     Outcome stock(boolean in, String code, long quantity) throws InterruptedException {
@@ -111,12 +130,13 @@ final class ClusterService {
     private Outcome execute(CommandRequest.Builder request) throws InterruptedException {
         String id = UUID.randomUUID().toString();
         CommandRequest command = request.setRequestId(id).build();
-        return writeToPrimary(id, target -> {
-            CommandReply reply = gateway.execute(target, command);
-            return "Đã ghi trên %s: epoch=%d seq=%d%s%s".formatted(nodeIdOf(target), reply.getEpoch(), reply.getSeq(),
-                    reply.getVoucherNo().isEmpty() ? "" : " phiếu=" + reply.getVoucherNo(),
-                    reply.getMessage().isEmpty() ? "" : " (" + reply.getMessage() + ")");
-        });
+        return writeToPrimary(id, target -> new Outcome(true, committed(target, gateway.execute(target, command))));
+    }
+
+    private String committed(String target, CommandReply reply) {
+        return "Đã ghi trên %s: epoch=%d seq=%d%s%s".formatted(nodeIdOf(target), reply.getEpoch(), reply.getSeq(),
+                reply.getVoucherNo().isEmpty() ? "" : " phiếu=" + reply.getVoucherNo(),
+                reply.getMessage().isEmpty() ? "" : " (" + reply.getMessage() + ")");
     }
 
     Outcome setPolicy(PolicyType type, int value) throws InterruptedException {
@@ -125,13 +145,13 @@ final class ClusterService {
                 .setPolicyType(type).setNewValue(value).setAdminRequestId(id).build();
         return writeToPrimary(id, target -> {
             PolicyUpdateReply reply = gateway.updatePolicy(target, request);
-            return (reply.getAccepted() ? "Đã đổi chính sách: " : "Node không nhận: ") + type + "=" + value
-                    + " (configuration_version=" + reply.getConfigurationVersion() + ")"
-                    + (reply.getMessage().isEmpty() ? "" : " " + reply.getMessage());
+            return new Outcome(true, (reply.getAccepted() ? "Đã đổi chính sách: " : "Node không nhận: ") + type + "="
+                    + value + " (configuration_version=" + reply.getConfigurationVersion() + ")"
+                    + (reply.getMessage().isEmpty() ? "" : " " + reply.getMessage()));
         });
     }
 
-    private Outcome writeToPrimary(String requestId, Function<String, String> send) throws InterruptedException {
+    private Outcome writeToPrimary(String requestId, Function<String, Outcome> send) throws InterruptedException {
         Duration backoff = FIRST_BACKOFF;
         for (int attempt = 1; ; attempt++) {
             List<NodeStatus> statuses = fetchStatuses();
@@ -147,7 +167,7 @@ final class ClusterService {
                 }
             }
             try {
-                return new Outcome(true, send.apply(target));
+                return send.apply(target);
             } catch (StatusRuntimeException e) {
                 Status.Code code = e.getStatus().getCode();
                 boolean retryable = code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED;
