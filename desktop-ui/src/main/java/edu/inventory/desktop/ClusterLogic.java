@@ -107,6 +107,19 @@ final class ClusterLogic {
                 return index < 0 ? PROMOTE_PRIORITY.size() : index;
             });
 
+    /**
+     * The node that feeds S4, as far as the window can know it (thiet-ke.md section 4): S2 in epoch 1, and S2 when S2
+     * is the primary (a promoted S2 is alive, so it is S4's source). Fixed for the epoch: it does not change when S2
+     * is down, S4 waits. Any other case is decided at promote time and not reported by GetStatus: "" (unknown).
+     * No primary, or S4 the primary: "".
+     */
+    static String s4Source(String primary, boolean firstEpoch) {
+        if (primary == null || primary.isEmpty() || primary.equals("S4")) {
+            return "";
+        }
+        return firstEpoch || primary.equals("S2") ? "S2" : "";
+    }
+
     /** Where a node card sits in the flow: column 0 (primary), 2 or 4, and its row. */
     record Cell(int column, int row) { }
 

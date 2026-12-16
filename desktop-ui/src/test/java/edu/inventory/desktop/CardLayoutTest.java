@@ -32,9 +32,29 @@ class CardLayoutTest {
                 ClusterLogic.cardLayout(NODES, "S2", Map.of("S3", "S2", "S4", "S2")));
     }
 
-    @Test void s1PrimaryWithS2DownFeedsS4Itself() {
-        assertEquals(Map.of("S1", new Cell(0, 0), "S2", new Cell(2, 0), "S3", new Cell(2, 1), "S4", new Cell(2, 2)),
-                ClusterLogic.cardLayout(NODES, "S1", Map.of("S2", "S1", "S3", "S1", "S4", "S1")));
+    /** Design section 4: S4's source is fixed for the epoch; S2 down in epoch 1 means S4 waits, not "S1 feeds S4". */
+    @Test void s4SourceIsS2InEpochOneEvenWhenS2IsDown() {
+        assertEquals("S2", ClusterLogic.s4Source("S1", true));
+    }
+
+    @Test void s4SourceIsS2WhenS2IsThePrimary() {
+        assertEquals("S2", ClusterLogic.s4Source("S2", false));
+    }
+
+    /** Decided at promote time (S2 if it was up, else the new primary) and not in GetStatus: unknown. */
+    @Test void s4SourceIsUnknownInLaterEpochsWithAnotherPrimary() {
+        assertEquals("", ClusterLogic.s4Source("S3", false));
+        assertEquals("", ClusterLogic.s4Source("S1", false));
+    }
+
+    @Test void s4HasNoSourceWithoutPrimaryOrWhenItIsThePrimary() {
+        assertEquals("", ClusterLogic.s4Source("", true));
+        assertEquals("", ClusterLogic.s4Source("S4", false));
+    }
+
+    @Test void s4WithUnknownSourceTakesAFreeRowWithoutArrowFromAnotherCard() {
+        assertEquals(Map.of("S3", new Cell(0, 0), "S1", new Cell(2, 0), "S2", new Cell(2, 1), "S4", new Cell(4, 0)),
+                ClusterLogic.cardLayout(NODES, "S3", Map.of("S1", "S3", "S2", "S3")));
     }
 
     @Test void s3PrimaryKeepsS4NextToS2() {

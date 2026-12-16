@@ -85,6 +85,8 @@ public final class DesktopApp extends Application {
     /** Caption + arrow cell in front of each card; placed by {@link #placeCards}. */
     private final Map<String, VBox> edgeBoxes = new LinkedHashMap<>();
     private GridPane flowGrid;
+    /** True while renderTable replaces the rows; the selection listener then leaves the code box alone. */
+    private boolean rendering;
     private String layoutKey;
     /** Opening stock of each sample product loaded by the "Nạp sản phẩm mẫu" button. */
     private static final long SEED_QUANTITY = 50;
@@ -314,8 +316,11 @@ public final class DesktopApp extends Application {
     }
 
     /**
-     * Who feeds whom, per the design (thiet-ke.md section 4): S2 and S3 from the primary, S4 from S2 (from the
-     * primary when S2 is down), and S1 after a promote "ngay" from the primary like any node that comes back.
+     * Who feeds whom, per the design (thiet-ke.md section 4): S2 and S3 from the primary, S1 after a promote "ngay"
+     * from the primary like any node that comes back. S4's source is fixed for the whole epoch when it starts
+     * ({@code EPOCH_START}) and does not change when that source goes down: S4 then waits. GetStatus does not
+     * report it, so the window draws only what it knows: S2 in epoch 1 and when S2 itself is the primary; in a
+     * later epoch with another primary the source is shown as unknown.
      */
     private void renderEdges(Snapshot snapshot, Optional<NodeStatus> primary) {
         if (edgeLabels.isEmpty()) {
@@ -325,7 +330,8 @@ public final class DesktopApp extends Application {
         boolean s2Alive = snapshot.statuses().stream().anyMatch(s -> s.ok() && s.nodeId().equals("S2"));
         int delay = primary.map(s -> s.reply().getDelaySeconds()).orElse(0);
         int batch = primary.map(s -> s.reply().getBatchSize()).orElse(0);
-        String s4Source = s2Alive || p.equals("S2") ? "S2" : p;
+        boolean firstEpoch = primary.map(s -> s.reply().getEpoch() == 1).orElse(false);
+        String s4Source = ClusterLogic.s4Source(p, firstEpoch);
         Map<String, String> sources = new LinkedHashMap<>();
         if (!p.isEmpty()) {
             if (!p.equals("S1")) {
@@ -343,18 +349,26 @@ public final class DesktopApp extends Application {
         }
         placeCards(p, sources);
         for (String id : edgeLabels.keySet()) {
-            setEdge(id, !sources.containsKey(id) ? "" : sources.get(id) + " → " + id + "\n" + switch (id) {
-                case "S1", "S2" -> "ngay";
-                case "S3" -> "trễ " + delay + " giây";
-                default -> "lô " + batch + " sự kiện";
-            });
+            if (sources.containsKey(id)) {
+                String caption = sources.get(id) + " → " + id + "\n" + switch (id) {
+                    case "S1", "S2" -> "ngay";
+                    case "S3" -> "trễ " + delay + " giây";
+                    default -> "lô " + batch + " sự kiện" + ("S4".equals(id) && "S2".equals(sources.get(id))
+                            && !s2Alive ? " · S4 chờ S2" : "");
+                };
+                setEdge(id, caption, true);
+            } else if ("S4".equals(id) && !p.isEmpty() && !p.equals("S4")) {
+                setEdge(id, "→ S4 lô " + batch + "\nnguồn chưa rõ", false);
+            } else {
+                setEdge(id, "", false);
+            }
         }
     }
 
-    private void setEdge(String target, String caption) {
+    private void setEdge(String target, String caption, boolean arrow) {
         Label[] labels = edgeLabels.get(target);
         labels[0].setText(caption);
-        labels[1].setText(caption.isEmpty() ? "" : "▶");
+        labels[1].setText(arrow && !caption.isEmpty() ? "▶" : "");
     }
 
     private VBox buildTable() {
@@ -373,7 +387,9 @@ public final class DesktopApp extends Application {
         table.setPlaceholder(new Label(config.nodeMode() ? "Node này chưa có sản phẩm nào."
                 : "Chưa có sản phẩm. Chọn mã sản phẩm rồi bấm Nhập kho."));
         table.getSelectionModel().selectedItemProperty().addListener((obs, old, row) -> {
-            if (row != null && !config.nodeMode()) {
+            // Only a selection made by the user fills the code box; renderTable re-selects the same row on every
+            // refresh, and that must not overwrite a code the user has typed since.
+            if (row != null && !config.nodeMode() && !rendering) {
                 codeBox.setValue(row.code());
             }
         });
@@ -820,10 +836,15 @@ public final class DesktopApp extends Application {
             return new Row(code, name, quantities, answered, primaryQuantity);
         }).toList();
         Row selected = table.getSelectionModel().getSelectedItem();
-        rows.setAll(fresh);
-        if (selected != null) {
-            fresh.stream().filter(r -> r.code().equals(selected.code())).findFirst()
-                    .ifPresent(r -> table.getSelectionModel().select(r));
+        rendering = true;
+        try {
+            rows.setAll(fresh);
+            if (selected != null) {
+                fresh.stream().filter(r -> r.code().equals(selected.code())).findFirst()
+                        .ifPresent(r -> table.getSelectionModel().select(r));
+            }
+        } finally {
+            rendering = false;
         }
         table.refresh();
     }
